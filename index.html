@@ -1067,7 +1067,8 @@
       <div id="panel-rpk"           class="panel"></div>
       <div id="panel-biaya-dinas"    class="panel"></div>
       <div id="panel-matrix"        class="panel"></div>
-      <div id="panel-daftar-bayar" class="panel"></div>
+      <div id="panel-pengelola-program" class="panel"></div>
+      <div id="panel-daftar-bayar-keg" class="panel"></div>
       <div id="panel-pengaturan-mgmt" class="panel"></div>
       <div id="panel-jadwal-piket" class="panel"></div>
       <div id="panel-presensi-peg" class="panel"></div>
@@ -1140,6 +1141,8 @@ let db = {
   paguAnggaran: {},
   jadwalPiket: [],
   nextPiket: 1,
+  pengelolaProgram: [], // [{id,pegawaiId,kegiatanIds:[]}]
+  daftarBayarKeg: [],   // daftar bayar per program & bulan
   rpkSetup: {}, // {"YYYY_MM": {hariKerja,tglMerah,cuti}} — sinkron via Firestore otomatis
 };
 
@@ -1252,6 +1255,8 @@ function _applyMigrasi(parsed){
   delete parsed.subKegiatan;
   delete parsed.nextSubKegiatan;
   if(!parsed.lpdList) parsed.lpdList=[];
+  if(!Array.isArray(parsed.pengelolaProgram)) parsed.pengelolaProgram=[];
+  if(!Array.isArray(parsed.daftarBayarKeg)) parsed.daftarBayarKeg=[];
   // ── PERBAIKAN: sinkronkan counter ID & perbaiki ID jadwal ganda ──
   // Penyebab "sisip jadwal menimpa kegiatan": nextJadwal tertinggal dari ID terbesar
   // (mis. setelah sinkron/restore) sehingga jadwal baru memakai ID yang sudah ada.
@@ -1293,6 +1298,7 @@ function loadDB(){
             // Update localStorage sebagai cache offline
             localStorage.setItem(DB_KEY, JSON.stringify(db));
             _lastSavedSnapshot=JSON.stringify(db);
+            try{ dbkRefreshSidebar(); }catch(e){}
             console.log('[Firebase] Data dimuat dari Firestore ✅'); window._fbLoaded=true;
             // Render ulang UI jika sudah tampil
             try{ if(typeof renderAll==='function') renderAll(); }catch(e){}
@@ -1442,6 +1448,7 @@ loadDB();
       db=_applyMigrasi(parsed);
       localStorage.setItem(DB_KEY, JSON.stringify(db));
       _lastSavedSnapshot=JSON.stringify(db);
+      try{ dbkRefreshSidebar(); }catch(e){}
       console.log('[Firebase] Data diperbarui dari perangkat lain 🔄');
       // Tampilkan notifikasi ke user
       const ind=document.getElementById('save-indicator');
@@ -1561,7 +1568,6 @@ let currentUser=null, currentTab='admin', searchPeg='', searchST='', searchLok='
 let _debounceST=null;
 let stFilterDari='', stFilterSampai=''; // filter rentang tanggal ST (YYYY-MM-DD); jika diisi, menggantikan filter bulan/tahun
 let stFilterBulan=0, stFilterTahun=0; // 0 = semua bulan / semua tahun (filter "Semua Surat Tugas")
-let bayarFilterBulan=0, bayarFilterTahun=0; // 0 = semua bulan / semua tahun (filter "Daftar Bayar")
 
 // Link reset tersembunyi di awal; muncul saat user mengetik (ditangani doLogin/switchAuthTab)
 document.addEventListener('DOMContentLoaded',function(){
@@ -1845,6 +1851,8 @@ function doLogout(){
   if(prFab) prFab.style.display='none';
   const rpkFab=document.getElementById('rpkFloatAdd');
   if(rpkFab) rpkFab.style.display='none';
+  const dbkFabOut=document.getElementById('dbkFloatAdd');
+  if(dbkFabOut) dbkFabOut.style.display='none';
   // Hentikan pemantau inaktivitas
   stopInactivityWatcher();
   // Hentikan real-time listener presensi
@@ -2012,6 +2020,7 @@ function launchApp(){
   document.getElementById('sb-role').textContent=roleLabel[currentUser.role]||'';
   document.getElementById('sb-name').textContent=currentUser.nama;
   buildSidebar();
+  try{ _dbkSidebarFlag=dbkAdalahPengelola(); }catch(e){}
   
   // Load navigation history dari localStorage
   navHistory.load();
@@ -2048,6 +2057,8 @@ function buildSidebar(){
     h+=ni('lokasi','📍','Lokasi Kegiatan');
     h+=ni('impor','📥','Impor Data Excel');
     h+=ni('jadwal-piket','📅','Jadwal Piket');
+    h+=ni('pengelola-program','🧑‍💼','Pengelola Program');
+    h+=ni('daftar-bayar-keg','💰','Daftar Bayar Kegiatan');
     h+=`<div class="nav-section">Surat Tugas</div>`;
     h+=ni('semua-st','📋','Semua Surat Tugas');
     h+=`<div class="nav-section">Presensi</div>`;
@@ -2064,7 +2075,8 @@ function buildSidebar(){
     h+=ni('rpk','📋','Rencana Pelaksanaan Kegiatan');
     h+=ni('biaya-dinas','💵','Biaya Perjalanan Dinas');
     h+=ni('matrix','📐','Matrix Kegiatan');
-    h+=ni('daftar-bayar','💰','Daftar Bayar');
+    h+=ni('pengelola-program','🧑‍💼','Pengelola Program');
+    h+=ni('daftar-bayar-keg','💰','Daftar Bayar Kegiatan');
     h+=ni('surat-pemberitahuan','📨','Surat Pemberitahuan');
   } else if(currentUser.role==='kepegawaian'){
     h+=`<div class="nav-section">Menu</div>`;
@@ -2073,6 +2085,7 @@ function buildSidebar(){
     h+=ni('cetak-st-peg','🖨️','Cetak Surat Tugas');
     h+=ni('buat-lpd','📋','Buat LPD');
     h+=ni('presensi-peg','🗓️','Presensi Saya');
+    if(dbkAdalahPengelola()) h+=ni('daftar-bayar-keg','💰','Daftar Bayar Kegiatan');
     h+=`<div class="nav-section">Kepegawaian</div>`;
     h+=ni('presensi','🗓️','Rekap Presensi');
     h+=ni('unduh-rekap','📥','Unduh Rekap Presensi');
@@ -2083,6 +2096,7 @@ function buildSidebar(){
     h+=ni('cetak-st-peg','🖨️','Cetak Surat Tugas');
     h+=ni('buat-lpd','📋','Buat LPD');
     h+=ni('presensi-peg','🗓️','Presensi Saya');
+    if(dbkAdalahPengelola()) h+=ni('daftar-bayar-keg','💰','Daftar Bayar Kegiatan');
   }
   nav.innerHTML=h;
 }
@@ -2170,10 +2184,10 @@ const navHistory={
         'impor':'Impor','buat-st':'Buat ST',riwayat:'Riwayat',
         'semua-st':'Semua ST',jadwal:'Jadwal','kalender-peg':'Kalender',
         'tambah-jadwal':'Tambah Jadwal','jenis-kegiatan':'Jenis Kegiatan',rpk:'RPK',
-        'biaya-dinas':'Biaya Dinas',matrix:'Matrix','daftar-bayar':'Daftar Bayar',
+        'biaya-dinas':'Biaya Dinas',matrix:'Matrix',
         'pengaturan-mgmt':'Pengaturan','presensi':'Presensi','presensi-peg':'Presensi',
         'jadwal-piket':'Piket','pengaturan-admin':'Pengaturan',
-        'cetak-st-peg':'Cetak ST','surat-pemberitahuan':'Surat Pemberitahuan','buat-lpd':'Buat LPD'
+        'cetak-st-peg':'Cetak ST','surat-pemberitahuan':'Surat Pemberitahuan','buat-lpd':'Buat LPD','pengelola-program':'Pengelola Program','daftar-bayar-keg':'Daftar Bayar Kegiatan'
       };
       
       let html='';
@@ -2200,6 +2214,8 @@ function navigateTo(panel){
   if(fab && panel!=='presensi') fab.style.display='none';
   const rpkFab=document.getElementById('rpkFloatAdd');
   if(rpkFab && panel!=='rpk') rpkFab.style.display='none';
+  const dbkFabNav=document.getElementById('dbkFloatAdd');
+  if(dbkFabNav && panel!=='daftar-bayar-keg') dbkFabNav.style.display='none';
   // Cek jika meninggalkan panel presensi dengan data pending
   const activePanel = document.querySelector('.panel.active');
   const isPanelPresensi = activePanel && activePanel.id === 'panel-presensi';
@@ -2215,11 +2231,11 @@ function navigateTo(panel){
   document.querySelectorAll('.panel').forEach(p=>p.classList.remove('active'));
   const p=document.getElementById('panel-'+panel);
   if(p)p.classList.add('active');
-  const titles={dashboard:'Dashboard',pegawai:'Data Pegawai',lokasi:'Lokasi Kegiatan','impor':'Impor Data Excel','buat-st':'Buat Surat Tugas',riwayat:'Riwayat Surat Tugas','semua-st':'Semua Surat Tugas',jadwal:'Jadwal Kegiatan','kalender-peg':'Kalender Kegiatan Saya','tambah-jadwal':'Tambah Jadwal Kegiatan','jenis-kegiatan':'Jenis Kegiatan',rpk:'Rencana Pelaksanaan Kegiatan','biaya-dinas':'Biaya Perjalanan Dinas',matrix:'Matrix Kegiatan','daftar-bayar':'Daftar Bayar','pengaturan-mgmt':'Pengaturan Manajemen',presensi:'Rekap Presensi Pegawai','unduh-rekap':'Unduh Rekap Presensi','presensi-peg':'Presensi Saya','jadwal-piket':'Jadwal Piket Pegawai','pengaturan-admin':'Pengaturan','cetak-st-peg':'Cetak Surat Tugas','surat-pemberitahuan':'Surat Pemberitahuan UKM','buat-lpd':'Buat Laporan Kegiatan (LPD)'};
+  const titles={dashboard:'Dashboard',pegawai:'Data Pegawai',lokasi:'Lokasi Kegiatan','impor':'Impor Data Excel','buat-st':'Buat Surat Tugas',riwayat:'Riwayat Surat Tugas','semua-st':'Semua Surat Tugas',jadwal:'Jadwal Kegiatan','kalender-peg':'Kalender Kegiatan Saya','tambah-jadwal':'Tambah Jadwal Kegiatan','jenis-kegiatan':'Jenis Kegiatan',rpk:'Rencana Pelaksanaan Kegiatan','biaya-dinas':'Biaya Perjalanan Dinas',matrix:'Matrix Kegiatan','pengaturan-mgmt':'Pengaturan Manajemen',presensi:'Rekap Presensi Pegawai','unduh-rekap':'Unduh Rekap Presensi','presensi-peg':'Presensi Saya','jadwal-piket':'Jadwal Piket Pegawai','pengaturan-admin':'Pengaturan','cetak-st-peg':'Cetak Surat Tugas','surat-pemberitahuan':'Surat Pemberitahuan UKM','buat-lpd':'Buat Laporan Kegiatan (LPD)','pengelola-program':'Pengelola Program','daftar-bayar-keg':'Daftar Bayar Kegiatan'};
   document.getElementById('topbar-title').textContent=titles[panel]||panel;
   document.getElementById('topbar-sub').textContent='UPTD Puskesmas Baniona';
   document.getElementById('topbar-actions').innerHTML='';
-  const rend={dashboard:renderDashboard,pegawai:renderPegawai,lokasi:renderLokasi,impor:renderImpor,'buat-st':renderBuatST,riwayat:renderRiwayat,'semua-st':renderSemuaST,jadwal:renderJadwal,'kalender-peg':renderKalenderPegawai,'tambah-jadwal':renderTambahJadwal,'jenis-kegiatan':renderJenisKegiatan,rpk:renderRPK,'biaya-dinas':renderBiayaDinas,matrix:renderMatrix,'daftar-bayar':renderDaftarBayar,'pengaturan-mgmt':renderPengaturanMgmt,'presensi-peg':renderPresensiPegawai,'unduh-rekap':renderUnduhRekap,'jadwal-piket':renderJadwalPiket,'pengaturan-admin':renderPengaturanAdmin,'cetak-st-peg':renderCetakSTPeg,'surat-pemberitahuan':renderSuratPemberitahuan,'buat-lpd':renderBuatLPD};
+  const rend={dashboard:renderDashboard,pegawai:renderPegawai,lokasi:renderLokasi,impor:renderImpor,'buat-st':renderBuatST,riwayat:renderRiwayat,'semua-st':renderSemuaST,jadwal:renderJadwal,'kalender-peg':renderKalenderPegawai,'tambah-jadwal':renderTambahJadwal,'jenis-kegiatan':renderJenisKegiatan,rpk:renderRPK,'biaya-dinas':renderBiayaDinas,matrix:renderMatrix,'pengaturan-mgmt':renderPengaturanMgmt,'presensi-peg':renderPresensiPegawai,'unduh-rekap':renderUnduhRekap,'jadwal-piket':renderJadwalPiket,'pengaturan-admin':renderPengaturanAdmin,'cetak-st-peg':renderCetakSTPeg,'surat-pemberitahuan':renderSuratPemberitahuan,'buat-lpd':renderBuatLPD,'pengelola-program':renderPengelolaProgram,'daftar-bayar-keg':renderDaftarBayarKeg};
   // Setiap kali masuk ke panel "Semua Surat Tugas" / "Daftar Bayar" lewat menu,
   // filter bulan-tahunnya otomatis disamakan dengan periode yang terakhir aktif
   // di RPK/Jadwal/Matrix, supaya tidak perlu pilih ulang bulan setiap pindah panel.
@@ -2227,13 +2243,11 @@ function navigateTo(panel){
     const dp=getPeriodeMgmtDefault();
     stFilterBulan=dp.bulan; stFilterTahun=dp.tahun;
   }
-  if(panel==='daftar-bayar' && typeof getPeriodeMgmtDefault==='function'){
-    const dp=getPeriodeMgmtDefault();
-    bayarFilterBulan=dp.bulan; bayarFilterTahun=dp.tahun;
-  }
   if(panel==='presensi'&&currentUser.role!=='admin'&&currentUser.role!=='kepegawaian'){navigateTo('dashboard');return;}
   if(panel==='unduh-rekap'&&currentUser.role!=='admin'&&currentUser.role!=='kepegawaian'){navigateTo('dashboard');return;}
   if(panel==='pengaturan-mgmt'&&currentUser.role!=='admin'){navigateTo('dashboard');return;}
+  if(panel==='pengelola-program'&&currentUser.role!=='admin'&&currentUser.role!=='manajemen'){navigateTo('dashboard');return;}
+  if(panel==='daftar-bayar-keg'&&!dbkBolehAkses()){navigateTo('dashboard');return;}
   if(panel==='presensi-peg'&&currentUser.role!=='pegawai'&&currentUser.role!=='kepegawaian'){navigateTo('dashboard');return;}
   if(panel==='kalender-peg'&&currentUser.role!=='pegawai'&&currentUser.role!=='kepegawaian'){navigateTo('dashboard');return;}
   if(panel==='buat-lpd'&&currentUser.role!=='pegawai'&&currentUser.role!=='kepegawaian'){navigateTo('dashboard');return;}
@@ -2271,11 +2285,11 @@ function navigateBack(){
     document.querySelectorAll('.panel').forEach(p=>p.classList.remove('active'));
     const p=document.getElementById('panel-'+prev);
     if(p)p.classList.add('active');
-    const titles={dashboard:'Dashboard',pegawai:'Data Pegawai',lokasi:'Lokasi Kegiatan','impor':'Impor Data Excel','buat-st':'Buat Surat Tugas',riwayat:'Riwayat Surat Tugas','semua-st':'Semua Surat Tugas',jadwal:'Jadwal Kegiatan','kalender-peg':'Kalender Kegiatan Saya','tambah-jadwal':'Tambah Jadwal Kegiatan','jenis-kegiatan':'Jenis Kegiatan',rpk:'Rencana Pelaksanaan Kegiatan','biaya-dinas':'Biaya Perjalanan Dinas',matrix:'Matrix Kegiatan','daftar-bayar':'Daftar Bayar','pengaturan-mgmt':'Pengaturan Manajemen',presensi:'Rekap Presensi Pegawai','unduh-rekap':'Unduh Rekap Presensi','presensi-peg':'Presensi Saya','jadwal-piket':'Jadwal Piket Pegawai','pengaturan-admin':'Pengaturan','cetak-st-peg':'Cetak Surat Tugas','surat-pemberitahuan':'Surat Pemberitahuan UKM','buat-lpd':'Buat Laporan Kegiatan (LPD)'};
+    const titles={dashboard:'Dashboard',pegawai:'Data Pegawai',lokasi:'Lokasi Kegiatan','impor':'Impor Data Excel','buat-st':'Buat Surat Tugas',riwayat:'Riwayat Surat Tugas','semua-st':'Semua Surat Tugas',jadwal:'Jadwal Kegiatan','kalender-peg':'Kalender Kegiatan Saya','tambah-jadwal':'Tambah Jadwal Kegiatan','jenis-kegiatan':'Jenis Kegiatan',rpk:'Rencana Pelaksanaan Kegiatan','biaya-dinas':'Biaya Perjalanan Dinas',matrix:'Matrix Kegiatan','pengaturan-mgmt':'Pengaturan Manajemen',presensi:'Rekap Presensi Pegawai','unduh-rekap':'Unduh Rekap Presensi','presensi-peg':'Presensi Saya','jadwal-piket':'Jadwal Piket Pegawai','pengaturan-admin':'Pengaturan','cetak-st-peg':'Cetak Surat Tugas','surat-pemberitahuan':'Surat Pemberitahuan UKM','buat-lpd':'Buat Laporan Kegiatan (LPD)','pengelola-program':'Pengelola Program','daftar-bayar-keg':'Daftar Bayar Kegiatan'};
     document.getElementById('topbar-title').textContent=titles[prev]||prev;
     document.getElementById('topbar-sub').textContent='UPTD Puskesmas Baniona';
     document.getElementById('topbar-actions').innerHTML='';
-    const rend={dashboard:renderDashboard,pegawai:renderPegawai,lokasi:renderLokasi,impor:renderImpor,'buat-st':renderBuatST,riwayat:renderRiwayat,'semua-st':renderSemuaST,jadwal:renderJadwal,'kalender-peg':renderKalenderPegawai,'tambah-jadwal':renderTambahJadwal,'jenis-kegiatan':renderJenisKegiatan,rpk:renderRPK,'biaya-dinas':renderBiayaDinas,matrix:renderMatrix,'daftar-bayar':renderDaftarBayar,'pengaturan-mgmt':renderPengaturanMgmt,'presensi-peg':renderPresensiPegawai,'unduh-rekap':renderUnduhRekap,'jadwal-piket':renderJadwalPiket,'pengaturan-admin':renderPengaturanAdmin,'cetak-st-peg':renderCetakSTPeg,'surat-pemberitahuan':renderSuratPemberitahuan,'buat-lpd':renderBuatLPD};
+    const rend={dashboard:renderDashboard,pegawai:renderPegawai,lokasi:renderLokasi,impor:renderImpor,'buat-st':renderBuatST,riwayat:renderRiwayat,'semua-st':renderSemuaST,jadwal:renderJadwal,'kalender-peg':renderKalenderPegawai,'tambah-jadwal':renderTambahJadwal,'jenis-kegiatan':renderJenisKegiatan,rpk:renderRPK,'biaya-dinas':renderBiayaDinas,matrix:renderMatrix,'pengaturan-mgmt':renderPengaturanMgmt,'presensi-peg':renderPresensiPegawai,'unduh-rekap':renderUnduhRekap,'jadwal-piket':renderJadwalPiket,'pengaturan-admin':renderPengaturanAdmin,'cetak-st-peg':renderCetakSTPeg,'surat-pemberitahuan':renderSuratPemberitahuan,'buat-lpd':renderBuatLPD,'pengelola-program':renderPengelolaProgram,'daftar-bayar-keg':renderDaftarBayarKeg};
     if(rend[prev])rend[prev]();
   }
 }
@@ -4678,11 +4692,8 @@ function hapusST(id){
   saveDB();
   showToast(`Surat Tugas ${s.nomorST} dihapus`,'error');
   const pMatrix=document.getElementById('panel-matrix');
-  const pBayar=document.getElementById('panel-daftar-bayar');
   if(pMatrix&&pMatrix.classList.contains('active')) matrixRefresh();
   else if(pMatrix) pMatrix.innerHTML='';
-  if(pBayar&&pBayar.classList.contains('active')) renderDaftarBayar();
-  else if(pBayar) pBayar.innerHTML='';
   renderSemuaST();
 }
 
@@ -4696,11 +4707,8 @@ function hapusSemuaST(){
   saveDB();
   showToast(`✓ ${filtered.length} Surat Tugas berhasil dihapus`,'error');
   const pMatrix=document.getElementById('panel-matrix');
-  const pBayar=document.getElementById('panel-daftar-bayar');
   if(pMatrix&&pMatrix.classList.contains('active')) matrixRefresh();
   else if(pMatrix) pMatrix.innerHTML='';
-  if(pBayar&&pBayar.classList.contains('active')) renderDaftarBayar();
-  else if(pBayar) pBayar.innerHTML='';
   renderSemuaST();
 }
 
@@ -7799,11 +7807,8 @@ function hapusJadwal(id){
   saveDB();
   showToast('Jadwal dihapus','error');
   const pMatrix=document.getElementById('panel-matrix');
-  const pBayar=document.getElementById('panel-daftar-bayar');
   if(pMatrix&&pMatrix.classList.contains('active')) matrixRefresh();
   else if(pMatrix) pMatrix.innerHTML='';
-  if(pBayar&&pBayar.classList.contains('active')) renderDaftarBayar();
-  else if(pBayar) pBayar.innerHTML='';
   refreshJadwalView();
 }
 
@@ -7816,11 +7821,8 @@ function hapusJadwalRPK(id){
   showToast('Jadwal dihapus','error');
   // Refresh panel matrix & daftar bayar jika sedang aktif, atau kosongkan cache-nya
   const pMatrix=document.getElementById('panel-matrix');
-  const pBayar=document.getElementById('panel-daftar-bayar');
   if(pMatrix&&pMatrix.classList.contains('active')) matrixRefresh();
   else if(pMatrix) pMatrix.innerHTML='';
-  if(pBayar&&pBayar.classList.contains('active')) renderDaftarBayar();
-  else if(pBayar) pBayar.innerHTML='';
   rpkRefresh();
 }
 
@@ -7838,11 +7840,8 @@ function hapusJadwalRPKGrup(idStr){
   saveDB();
   showToast('Jadwal dihapus','error');
   const pMatrix=document.getElementById('panel-matrix');
-  const pBayar=document.getElementById('panel-daftar-bayar');
   if(pMatrix&&pMatrix.classList.contains('active')) matrixRefresh();
   else if(pMatrix) pMatrix.innerHTML='';
-  if(pBayar&&pBayar.classList.contains('active')) renderDaftarBayar();
-  else if(pBayar) pBayar.innerHTML='';
   rpkRefresh();
 }
 
@@ -7866,9 +7865,7 @@ function rpkHapusSemua(){
   saveDB();
   showToast(`Semua jadwal & ST bulan ${nmBulan} ${tahun} berhasil dihapus`,'error');
   const pMatrix=document.getElementById('panel-matrix');
-  const pBayar=document.getElementById('panel-daftar-bayar');
   if(pMatrix&&pMatrix.classList.contains('active')) matrixRefresh(); else if(pMatrix) pMatrix.innerHTML='';
-  if(pBayar&&pBayar.classList.contains('active')) renderDaftarBayar(); else if(pBayar) pBayar.innerHTML='';
   rpkRefresh();
 }
 
@@ -10200,348 +10197,6 @@ function cetakMatrixGrid(bulan,tahun){
   setTimeout(()=>win.print(),400);
 }
 
-function bayarUbahFilterBulan(v){
-  bayarFilterBulan=parseInt(v)||0;
-  if(bayarFilterBulan&&bayarFilterTahun&&typeof setPeriodeMgmt==='function') setPeriodeMgmt(bayarFilterBulan,bayarFilterTahun);
-  renderDaftarBayar();
-}
-function bayarUbahFilterTahun(v){
-  bayarFilterTahun=parseInt(v)||0;
-  if(bayarFilterBulan&&bayarFilterTahun&&typeof setPeriodeMgmt==='function') setPeriodeMgmt(bayarFilterBulan,bayarFilterTahun);
-  renderDaftarBayar();
-}
-
-function renderDaftarBayar(){
-  if(!db.jadwal) db.jadwal=[];
-  const el=document.getElementById('panel-daftar-bayar');
-
-  // Hanya jadwal yang sudah ada Surat Tugasnya
-  const stJadwalIds=new Set((db.suratTugas||[]).map(s=>s.jadwalId).filter(Boolean));
-
-  // Kelompokkan jadwal per bulan
-  const bulanMapSemua={};
-  db.jadwal.filter(j=>stJadwalIds.has(j.id)).forEach(j=>{
-    const key=j.tanggal.slice(0,7);
-    if(!bulanMapSemua[key]) bulanMapSemua[key]=[];
-    bulanMapSemua[key].push(j);
-  });
-  const namaBulan=['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
-
-  // Filter bulan/tahun (0 = semua) — otomatis ikut periode yang dipilih di RPK
-  const bulanMap={};
-  Object.keys(bulanMapSemua).forEach(key=>{
-    const [th,bl]=key.split('-');
-    if(bayarFilterBulan&&parseInt(bl)!==bayarFilterBulan) return;
-    if(bayarFilterTahun&&parseInt(th)!==bayarFilterTahun) return;
-    bulanMap[key]=bulanMapSemua[key];
-  });
-  const bulanKeys=Object.keys(bulanMap).sort();
-
-  // Opsi filter: tahun dari data + tahun berjalan
-  const tahunSetBayar=new Set(Object.keys(bulanMapSemua).map(k=>parseInt(k.split('-')[0])));
-  tahunSetBayar.add(new Date().getFullYear());
-  const tahunListBayar=[...tahunSetBayar].sort((a,b)=>b-a);
-  const bulanOptsBayar=`<option value="0" ${!bayarFilterBulan?'selected':''}>Semua Bulan</option>`+NAMA_BULAN_ID.map((b,i)=>`<option value="${i+1}" ${bayarFilterBulan===i+1?'selected':''}>${b}</option>`).join('');
-  const tahunOptsBayar=`<option value="0" ${!bayarFilterTahun?'selected':''}>Semua Tahun</option>`+tahunListBayar.map(t=>`<option value="${t}" ${bayarFilterTahun===t?'selected':''}>${t}</option>`).join('');
-
-  let html=`<div class="card"><div class="card-header" style="justify-content:space-between;flex-wrap:wrap;gap:8px;align-items:flex-start">
-    <h3 style="margin:0;flex:1;min-width:120px">Daftar Bayar Kegiatan</h3>
-    <div class="flex gap-2 items-center no-print" style="flex-wrap:wrap;gap:6px">
-      <select onchange="bayarUbahFilterBulan(this.value)" style="padding:6px 8px;border:1.5px solid var(--line);border-radius:var(--radius);font-size:12px;max-width:130px">${bulanOptsBayar}</select>
-      <select onchange="bayarUbahFilterTahun(this.value)" style="padding:6px 8px;border:1.5px solid var(--line);border-radius:var(--radius);font-size:12px;max-width:90px">${tahunOptsBayar}</select>
-      <button class="btn btn-primary btn-sm" onclick="cetakDaftarBayar()" style="white-space:nowrap">🖨 Cetak</button>
-    </div>
-  </div>`;
-
-  if(!bulanKeys.length){
-    html+=`<div style="padding:32px;text-align:center;color:var(--muted)">${Object.keys(bulanMapSemua).length?'Tidak ada jadwal kegiatan untuk periode ini.':'Belum ada jadwal kegiatan.'}</div>`;
-  } else {
-    bulanKeys.forEach(key=>{
-      const [th,bl]=key.split('-');
-      const label=`${namaBulan[parseInt(bl)-1]} ${th}`;
-      const kegiatan=bulanMap[key].sort((a,b)=>a.tanggal>b.tanggal?1:-1);
-      // Kumpulkan semua pegawai yang terlibat di bulan ini
-      const pegTerlibatMap={};
-      kegiatan.forEach(j=>{
-        const semua=[j.pegawaiUtamaId,...(j.pengikutIds||[])];
-        semua.forEach(pid=>{
-          if(!pegTerlibatMap[pid]) pegTerlibatMap[pid]=[];
-          pegTerlibatMap[pid].push(j.id);
-        });
-      });
-      html+=`<div style="padding:0 12px 16px">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:14px 0 10px">
-          <h4 style="margin:0;color:var(--teal);font-size:13px;text-transform:uppercase;letter-spacing:.5px">📅 ${label}</h4>
-          <button class="btn btn-outline btn-sm" onclick="cetakDaftarBayarParaf('${key}','${label}')" style="font-size:11px;white-space:nowrap">📝 Cetak + Paraf</button>
-        </div>
-        <div class="table-wrap"><table>
-          <thead><tr>
-            <th style="font-size:11px">#</th><th style="font-size:11px">Nama Pegawai</th><th style="font-size:11px" class="col-hide-sm">NIP</th><th style="font-size:11px" class="col-hide-md">Pangkat/Gol</th><th style="font-size:11px" class="col-hide-md">Jabatan</th>
-            ${kegiatan.map(j=>`<th style="font-size:10px;text-align:center;min-width:60px;padding:6px 3px">${formatDate(j.tanggal).replace(/ /g,'<br>')}</th>`).join('')}
-            <th style="text-align:center;font-size:11px;white-space:nowrap">Total</th>
-          </tr></thead>
-          <tbody>
-            ${db.pegawai.filter(p=>pegTerlibatMap[p.id]).map((p,i)=>{
-              const cols=kegiatan.map(j=>{
-                const semua=[j.pegawaiUtamaId,...(j.pengikutIds||[])];
-                return semua.includes(p.id)?`<td style="text-align:center"><span class="badge badge-teal">✓</span></td>`:`<td></td>`;
-              }).join('');
-              const total=kegiatan.filter(j=>[j.pegawaiUtamaId,...(j.pengikutIds||[])].includes(p.id)).length;
-              return`<tr><td>${i+1}</td><td style="font-size:12px"><b>${p.nama}</b></td><td style="font-size:11px;font-family:monospace" class="col-hide-sm">${p.nip}</td><td style="font-size:11px" class="col-hide-md">${p.pangkat}</td><td style="font-size:11px" class="col-hide-md">${p.jabatan}</td>${cols}<td style="text-align:center;font-weight:700;color:var(--teal)">${total}</td></tr>`;
-            }).join('')}
-          </tbody>
-        </table></div>
-        <div class="table-wrap" style="margin-top:10px"><table>
-          <thead><tr><th style="font-size:11px">#</th><th style="font-size:11px;white-space:nowrap">Tanggal</th><th style="font-size:11px">Kegiatan</th><th style="font-size:11px" class="col-hide-sm">Lokasi</th><th style="font-size:11px">Status</th></tr></thead>
-          <tbody>${kegiatan.map((j,i)=>{
-            const lok=db.lokasi.find(l=>l.id===j.lokasiId);
-            const stAda=db.suratTugas.find(s=>s.jadwalId===j.id);
-            return`<tr><td>${i+1}</td><td style="white-space:nowrap;font-size:11px">${formatDate(j.tanggal)}</td><td style="font-size:12px">${j.maksud}</td><td style="font-size:11px" class="col-hide-sm">${lok?lok.nama:'-'}</td><td style="font-size:11px">${stAda?`<span class="badge badge-teal" style="font-size:10px">✓ ${stAda.nomorST}</span>`:'<span class="badge badge-red" style="font-size:10px">Belum ST</span>'}</td></tr>`;
-          }).join('')}</tbody>
-        </table></div>
-      </div>`;
-    });
-  }
-  html+=`</div>`;
-  el.innerHTML=html;
-}
-
-function cetakDaftarBayar(){
-  const html=document.getElementById('panel-daftar-bayar').innerHTML;
-  const win=window.open('','_blank','width=1100,height=800');
-  const _dbBulanLabel=bayarFilterBulan?(NAMA_BULAN_ID[bayarFilterBulan-1]||''):'Semua_Bulan';
-  const _dbTahunLabel=bayarFilterTahun?String(bayarFilterTahun):'';
-  const _dbPeriodeLabel=[_dbBulanLabel,_dbTahunLabel].filter(Boolean).join('_');
-  win.document.write(`<!DOCTYPE html><html><head><title>Daftar_Bayar_Kegiatan_UKM_${_dbPeriodeLabel}</title>
-  <style>
-    @page{size:landscape;margin:15mm}
-    body{font-family:'Times New Roman',serif;font-size:10pt;color:#000;-webkit-print-color-adjust:exact;print-color-adjust:exact;color-adjust:exact}
-    table{border-collapse:collapse;width:100%}
-      thead{display:table-header-group}
-      tbody{page-break-inside:auto}
-      tr{page-break-inside:avoid;page-break-after:auto}
-    th,td{border:1.3px solid #000;padding:4px 6px;font-size:9pt;color:#000}
-    th{background:#cfe9e6;font-weight:700}
-    .badge{background:#bff0c8;padding:1px 6px;border-radius:10px;font-size:9pt;color:#0b5c2c;font-weight:700;border:1px solid #0b5c2c}
-    .badge-red{background:#fbd1d1;color:#7a0d0d;border:1px solid #7a0d0d}
-    h4{margin:12px 0 6px;font-size:11pt;color:#000}
-    button,select,.no-print{display:none!important}
-  </style></head><body>${html}</body></html>`);
-  win.document.close();
-  setTimeout(()=>win.print(),500);
-}
-
-function cetakDaftarBayarParaf(bulanKey,label){
-  if(!db.jadwal) db.jadwal=[];
-  const kegiatan=db.jadwal.filter(j=>j.tanggal.slice(0,7)===bulanKey).sort((a,b)=>a.tanggal>b.tanggal?1:-1);
-  if(!kegiatan.length){ showToast('Tidak ada kegiatan pada periode ini','error'); return; }
-
-  let grandTotal=0;
-  let noGlobal=0;
-  const barisSemua=kegiatan.map(j=>{
-    const lok=db.lokasi.find(l=>l.id===j.lokasiId);
-    const semuaIds=[j.pegawaiUtamaId,...(j.pengikutIds||[])];
-    const pesertaUnik=[...new Set(semuaIds)];
-    const stAda=db.suratTugas.find(s=>s.jadwalId===j.id);
-    const noST=stAda?stAda.nomorST:'-';
-
-    return pesertaUnik.map(pid=>{
-      const p=db.pegawai.find(pp=>pp.id===pid);
-      if(!p) return '';
-      noGlobal++;
-      // Baca biaya per-pegawai dari biayaPerTempat (sesuai tempat berangkat), fallback ke biayaTransport
-      const tmpKey=p.tempatBerangkat||'UPTD Puskesmas Baniona';
-      const nominal=(j.biayaPerTempat&&j.biayaPerTempat[tmpKey]!==undefined)
-        ?j.biayaPerTempat[tmpKey]:(j.biayaTransport||0);
-      grandTotal+=nominal;
-      const peran=pid===j.pegawaiUtamaId?'Petugas Utama':'Pengikut';
-      const noSTShort = noST && noST!=='-' ? noST.replace(/\D/g,'').slice(0,3) : '-';
-      return `<tr>
-        <td style="font-size:9pt"><b>${p.nama}</b><br><span style="font-size:8pt;color:#444">${p.jabatan||''}</span></td>
-        <td class="nip-cell">${p.nip||'-'}</td>
-        <td style="font-size:8.5pt;text-align:center;white-space:nowrap">${formatDate(j.tanggal)}</td>
-        <td style="font-size:8.5pt">${lok?lok.nama:'-'}</td>
-        <td style="font-size:8.5pt">${j.maksud||'-'}</td>
-        <td style="font-size:8.5pt;text-align:center;font-weight:600">${noSTShort}</td>
-        <td style="font-size:9pt;text-align:right;font-weight:700;white-space:nowrap">${fmtRp(nominal)}</td>
-        <td style="height:44px"></td>
-      </tr>`;
-    }).join('');
-  }).join('');
-
-  const tglCetak=formatDate(new Date().toISOString().slice(0,10));
-  const tglObj=new Date();
-  const tglLarantuka=`Baniona, ${tglObj.getDate()} ${['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'][tglObj.getMonth()]} ${tglObj.getFullYear()}`;
-
-  // Hitung jumlah kegiatan dan peserta untuk paragraf pembuka
-  const jmlKegiatan=kegiatan.length;
-  const bulanTahun=label;
-
-  const html=`<!DOCTYPE html><html><head><meta charset="UTF-8">
-  <title>Daftar Bayar Kegiatan UKM — ${label}</title>
-  <style>
-    *{margin:0;padding:0;box-sizing:border-box}
-    @page{ size:330mm 215mm landscape; margin:12mm 14mm 12mm 14mm; }
-    body{font-family:'Times New Roman',Times,serif;color:#000;background:#fff;font-size:10.5pt;line-height:1.5;-webkit-print-color-adjust:exact;print-color-adjust:exact;color-adjust:exact}
-    .toolbar{display:flex;justify-content:center;gap:10px;margin-bottom:14px;padding:8px 0}
-    .btn-print{background:#1a6b6b;color:#fff;border:none;padding:9px 24px;border-radius:5px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Segoe UI',sans-serif}
-    @media print{ .toolbar{display:none!important} }
-
-    /* ── Judul Dokumen ── */
-    .doc-title-wrap{text-align:center;margin-bottom:14px}
-    .doc-title{font-size:13pt;font-weight:bold;text-transform:uppercase;text-decoration:underline;letter-spacing:.5px;margin-bottom:3px}
-    .doc-subtitle{font-size:10.5pt;font-weight:bold;margin-bottom:2px}
-    .doc-nomor{font-size:10pt;margin-bottom:2px}
-    .doc-periode{font-size:10pt}
-
-    /* ── Paragraf Pembuka ── */
-    .paragraf{text-align:justify;margin-bottom:7px;font-size:10.5pt;text-indent:40px}
-    .paragraf-head{margin-bottom:7px;font-size:10.5pt}
-
-    /* ── Tabel Daftar Bayar ── */
-    table.daftar{border-collapse:collapse;width:100%;margin:10px 0;table-layout:auto}
-      thead{display:table-header-group}
-      tbody{page-break-inside:auto}
-      tr{page-break-inside:avoid;page-break-after:auto}
-    table.daftar th{border:1.2px solid #000;padding:5px 8px;text-align:center;font-size:9pt;font-weight:bold;background:#fff;vertical-align:middle}
-    table.daftar td{border:1.2px solid #000;padding:5px 8px;vertical-align:middle}
-    table.daftar td.nip-cell{white-space:nowrap;font-family:monospace;font-size:8.5pt;text-align:center}
-
-    /* ── Baris Total ── */
-    .row-total td{border-top:2px solid #000;font-weight:bold;font-size:10pt}
-
-    /* ── Tanda Tangan ── */
-    .ttd-section{margin-top:22px}
-    .ttd-grid{display:flex;justify-content:space-between}
-    .ttd-box{text-align:center;width:240px;font-size:10.5pt}
-    .ttd-box .ruang{height:60px}
-    .ttd-box .ttd-nama{font-weight:bold;text-decoration:underline}
-    .ttd-box .ttd-nip{font-size:10pt;margin-top:2px}
-
-    /* ── Catatan Kaki ── */
-    .footer-doc{margin-top:16px;font-size:8pt;color:#333;border-top:1px solid #aaa;padding-top:5px;text-align:center;font-family:'Times New Roman',serif;font-style:italic}
-  </style></head>
-  <body>
-    <div class="toolbar"><button class="btn-print" onclick="window.print()">🖨️ Cetak / Simpan sebagai PDF</button></div>
-
-    <!-- Judul Dokumen -->
-    <div class="doc-title-wrap">
-      <div class="doc-title">Daftar Bayar Kegiatan UKM</div>
-      <div class="doc-subtitle">UPTD Puskesmas Baniona — Dinas Kesehatan Kabupaten Flores Timur</div>
-      <div class="doc-periode">Bulan : ${bulanTahun}</div>
-    </div>
-
-    <!-- Paragraf Pembuka -->
-    <p class="paragraf">
-      Berdasarkan Surat Tugas yang telah diterbitkan dan kegiatan UKM yang telah dilaksanakan oleh pegawai UPTD Puskesmas Baniona pada bulan ${bulanTahun}, sejumlah <b>${jmlKegiatan} (${terbilangKegiatan(jmlKegiatan)}) kegiatan</b>, maka dengan ini disusun Daftar Bayar Kegiatan UKM sebagai dasar pencairan anggaran sesuai dengan ketentuan yang berlaku.
-    </p>
-    <p class="paragraf">
-      Pembayaran dilakukan kepada pegawai yang namanya tercantum dalam daftar di bawah ini, sesuai dengan nominal biaya transportasi yang telah ditetapkan, dan masing-masing pegawai wajib memberikan tanda tangan/paraf pada kolom yang telah disediakan sebagai bukti telah menerima pembayaran.
-    </p>
-
-    <!-- Tabel Daftar Bayar -->
-    <table class="daftar">
-      <thead>
-        <tr>
-          <th rowspan="2" style="min-width:160px">Nama Pegawai /<br>Jabatan</th>
-          <th rowspan="2" style="width:130px">NIP</th>
-          <th rowspan="2" style="width:80px">Tanggal</th>
-          <th rowspan="2" style="width:110px">Lokasi Tujuan</th>
-          <th rowspan="2" style="min-width:140px">Maksud Kegiatan</th>
-          <th rowspan="2" style="width:70px">No. ST</th>
-          <th rowspan="2" style="width:100px">Jumlah (Rp)</th>
-          <th rowspan="2" style="width:90px">Tanda Tangan /<br>Paraf</th>
-        </tr>
-        <tr></tr>
-        <tr style="background:#f5f5f5">
-          <th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${barisSemua}
-      </tbody>
-      <tfoot>
-        <tr class="row-total">
-          <td colspan="6" style="text-align:right;padding-right:10px;font-size:10pt">JUMLAH TOTAL</td>
-          <td style="text-align:right;font-size:10pt">${fmtRp(grandTotal)}</td>
-          <td></td>
-        </tr>
-        <tr>
-          <td colspan="8" style="font-size:9pt;font-style:italic;padding:5px 8px">
-            Terbilang : <b>${angkaTerbilang(grandTotal)} Rupiah</b>
-          </td>
-        </tr>
-      </tfoot>
-    </table>
-
-    <!-- Pernyataan Kebenaran -->
-    <p class="paragraf" style="margin-top:10px">
-      Demikian Daftar Bayar Kegiatan UKM ini dibuat dengan sebenarnya untuk dapat dipergunakan sebagaimana mestinya.
-    </p>
-
-    <!-- Tanda Tangan -->
-    <div class="ttd-section">
-      <div class="ttd-grid">
-        <div class="ttd-box">
-          <div>Mengetahui,</div>
-          <div>Kepala UPTD Puskesmas Baniona</div>
-          <div class="ruang"></div>
-          <div class="ttd-nama">${(db.pejabat&&db.pejabat.kepalaPuskesmas)?db.pejabat.kepalaPuskesmas:'( ................................................ )'}</div>
-          <div class="ttd-nip">NIP. ${(db.pejabat&&db.pejabat.nipKepalaPuskesmas)?db.pejabat.nipKepalaPuskesmas:'............................................'}</div>
-        </div>
-        <div class="ttd-box">
-          <div>${tglLarantuka}</div>
-          <div>Bendahara BOK,</div>
-          <div class="ruang"></div>
-          <div class="ttd-nama">${(db.pejabat&&db.pejabat.bendaharaBok)?db.pejabat.bendaharaBok:'( ................................................ )'}</div>
-          <div class="ttd-nip">NIP. ${(db.pejabat&&db.pejabat.nipBendaharaBok)?db.pejabat.nipBendaharaBok:'............................................'}</div>
-        </div>
-      </div>
-    </div>
-
-    <div class="footer-doc">Dokumen ini dicetak secara otomatis oleh Sistem Terpadu UPTD Puskesmas Baniona &mdash; ${tglCetak}</div>
-  </body></html>`;
-
-  const win=window.open('','_blank','width=1000,height=1300');
-  win.document.write(html);
-  win.document.close();
-  setTimeout(()=>win.print(),500);
-}
-
-// Helper: terbilang jumlah kegiatan (sederhana)
-function terbilangKegiatan(n){
-  const kata=['nol','satu','dua','tiga','empat','lima','enam','tujuh','delapan','sembilan','sepuluh',
-    'sebelas','dua belas','tiga belas','empat belas','lima belas','enam belas','tujuh belas','delapan belas','sembilan belas','dua puluh'];
-  return n<=20?kata[n]:(n+' ');
-}
-
-// Helper: terbilang nominal rupiah (ratusan ribu cukup)
-function angkaTerbilang(n){
-  if(n===0) return 'nol';
-  const s=['','satu','dua','tiga','empat','lima','enam','tujuh','delapan','sembilan'];
-  const belt=['','sebelas','dua belas','tiga belas','empat belas','lima belas','enam belas','tujuh belas','delapan belas','sembilan belas'];
-  function ratusan(x){
-    if(x===0) return '';
-    if(x<10) return s[x];
-    if(x>=10&&x<20) return belt[x-10];
-    const r=Math.floor(x/100),sisa=x%100;
-    const puluhan=Math.floor(sisa/10),satuan=sisa%10;
-    let str='';
-    if(r===1) str='seratus '; else if(r>1) str=s[r]+' ratus ';
-    if(puluhan===1) str+=belt[satuan];
-    else{ if(puluhan>1) str+=s[puluhan]+' puluh '; if(satuan>0) str+=s[satuan]; }
-    return str.trim();
-  }
-  const juta=Math.floor(n/1000000);
-  const ribu=Math.floor((n%1000000)/1000);
-  const sisa=n%1000;
-  let hasil='';
-  if(juta>0) hasil+=(juta===1?'satu':ratusan(juta))+' juta ';
-  if(ribu>0) hasil+=(ribu===1?'seribu':ratusan(ribu)+' ribu ')+' ';
-  if(sisa>0) hasil+=ratusan(sisa);
-  return hasil.replace(/\s+/g,' ').trim();
-}
-
 // ═══════════════════════════════════════════════
 // MANAJEMEN — PENGATURAN
 // ═══════════════════════════════════════════════
@@ -11260,6 +10915,8 @@ function imporData(event){
       db.lpdList=backupDB.lpdList||[];
       db.paguAnggaran=backupDB.paguAnggaran||{};
       db.jadwalPiket=backupDB.jadwalPiket||[];
+      db.pengelolaProgram=backupDB.pengelolaProgram||[];
+      db.daftarBayarKeg=backupDB.daftarBayarKeg||[];
 
       // 2. Tulis semua key backup ke localStorage
       localStorage.clear();
@@ -11332,6 +10989,690 @@ function tglSehari(d){
   return formatDate(`${dt.getFullYear()}-${String(dt.getMonth()+1).padStart(2,'0')}-${String(dt.getDate()).padStart(2,'0')}`);
 }
 
+
+
+// ═══════════════════════════════════════════════
+// PENGELOLA PROGRAM & DAFTAR BAYAR KEGIATAN
+// - Manajemen/Admin: menu "Pengelola Program" (pegawai + program/jenis kegiatan, 1 orang boleh banyak program)
+// - Pegawai pengelola: login akun sendiri → menu "Daftar Bayar Kegiatan" (hanya program miliknya)
+// Data: db.pengelolaProgram [{id,pegawaiId,kegiatanIds:[]}]
+//       db.daftarBayarKeg   [{id,kegiatanId,bulan,tahun,judul,bendLabel,bendNama,bendNip,kepNama,kepNip,rows:[{id,pegawaiId,tempat,tanggal,vol,unit}]}]
+// CATATAN: HTML dirakit dengan penggabungan string (tanpa template literal bersarang).
+// ═══════════════════════════════════════════════
+function _dbkInit(){
+  if(!Array.isArray(db.pengelolaProgram)) db.pengelolaProgram=[];
+  if(!Array.isArray(db.daftarBayarKeg)) db.daftarBayarKeg=[];
+}
+function _dbkEsc(s){
+  return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+function _dbkNextId(arr){
+  var m=0; (arr||[]).forEach(function(x){ if(Number(x.id)>m) m=Number(x.id); });
+  return m+1;
+}
+function _dbkRp(n){ return Math.round(n||0).toLocaleString('en-US'); }
+function _dbkPeg(id){
+  if(id==null||id==='') return null;
+  return (db.pegawai||[]).find(function(p){ return p.id==id; })||null;
+}
+function _dbkKegNama(id){
+  var k=(db.jenisKegiatan||[]).find(function(x){ return x.id==id; });
+  return k?k.nama:'';
+}
+function _dbkTerbilang(n){
+  n=Math.floor(Math.abs(n||0));
+  if(n===0) return 'nol';
+  var sat=['','satu','dua','tiga','empat','lima','enam','tujuh','delapan','sembilan','sepuluh','sebelas'];
+  function t(x){
+    if(x<12) return sat[x];
+    if(x<20) return sat[x-10]+' belas';
+    if(x<100) return sat[Math.floor(x/10)]+' puluh'+(x%10?' '+sat[x%10]:'');
+    if(x<200) return 'seratus'+(x%100?' '+t(x%100):'');
+    if(x<1000) return sat[Math.floor(x/100)]+' ratus'+(x%100?' '+t(x%100):'');
+    if(x<2000) return 'seribu'+(x%1000?' '+t(x%1000):'');
+    if(x<1000000) return t(Math.floor(x/1000))+' ribu'+(x%1000?' '+t(x%1000):'');
+    if(x<1000000000) return t(Math.floor(x/1000000))+' juta'+(x%1000000?' '+t(x%1000000):'');
+    return t(Math.floor(x/1000000000))+' miliar'+(x%1000000000?' '+t(x%1000000000):'');
+  }
+  return t(n);
+}
+function _dbkTerbilangRupiah(n){
+  var s=_dbkTerbilang(n).split(' ').map(function(w){ return w.charAt(0).toUpperCase()+w.slice(1); }).join(' ');
+  return s+' Rupiah';
+}
+
+// ── Hak akses ──────────────────────────────────
+function dbkRecordPengelola(pegawaiId){
+  _dbkInit();
+  return db.pengelolaProgram.find(function(x){ return x.pegawaiId==pegawaiId; })||null;
+}
+function dbkAdalahPengelola(){
+  if(!currentUser||currentUser.pegawaiId==null) return false;
+  var r=dbkRecordPengelola(currentUser.pegawaiId);
+  return !!(r&&r.kegiatanIds&&r.kegiatanIds.length);
+}
+function dbkBolehAkses(){
+  if(!currentUser) return false;
+  if(currentUser.role==='admin'||currentUser.role==='manajemen') return true;
+  return dbkAdalahPengelola();
+}
+function dbkReadOnly(){ return !!(currentUser&&currentUser.role==='manajemen'); }
+function dbkProgramTersedia(){
+  var all=(db.jenisKegiatan||[]).slice().sort(function(a,b){ return String(a.nama).localeCompare(String(b.nama)); });
+  if(currentUser&&currentUser.role==='manajemen'){
+    // Manajemen hanya melihat program yang daftar bayarnya sudah dibuat pengelola (ada baris)
+    return all.filter(function(k){
+      return (db.daftarBayarKeg||[]).some(function(d){ return d.kegiatanId==k.id && d.bulan==_dbkState.bulan && d.tahun==_dbkState.tahun && d.rows && d.rows.length; });
+    });
+  }
+  if(currentUser&&currentUser.role==='admin') return all;
+  var r=currentUser?dbkRecordPengelola(currentUser.pegawaiId):null;
+  if(!r) return [];
+  return all.filter(function(k){ return (r.kegiatanIds||[]).some(function(id){ return id==k.id; }); });
+}
+// Bangun ulang sidebar bila status pengelola berubah (mis. setelah data Cloud masuk)
+var _dbkSidebarFlag=null;
+function dbkRefreshSidebar(){
+  try{
+    if(!currentUser||typeof buildSidebar!=='function') return;
+    if(currentUser.role==='admin'||currentUser.role==='manajemen') return;
+    var f=dbkAdalahPengelola();
+    if(_dbkSidebarFlag===null){ _dbkSidebarFlag=f; return; }
+    if(f===_dbkSidebarFlag) return;
+    _dbkSidebarFlag=f;
+    buildSidebar();
+    var cur=(typeof navHistory!=='undefined')?navHistory.current:null;
+    var n=cur?document.getElementById('nav-'+cur):null;
+    if(n) n.classList.add('active');
+  }catch(e){}
+}
+
+// ═══════════════════════════════════════════════
+// PANEL: PENGELOLA PROGRAM (Manajemen/Admin)
+// ═══════════════════════════════════════════════
+var _dbkForm={pegawaiId:'',ids:{}};
+
+function renderPengelolaProgram(){
+  _dbkInit();
+  var el=document.getElementById('panel-pengelola-program'); if(!el) return;
+  var selP=_dbkForm.pegawaiId?_dbkPeg(_dbkForm.pegawaiId):null;
+  var h='';
+  h+='<div class="card" style="margin-bottom:18px"><div class="card-header"><h3>🧑‍💼 Tambah / Ubah Pengelola Program</h3></div><div class="card-body" style="padding:18px 20px">';
+  h+='<div style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px">1. Pilih Pegawai</div>';
+  if(!selP){
+    h+='<div style="position:relative;margin-bottom:6px">';
+    h+='<input type="text" id="dbk-peg-cari" autocomplete="off" placeholder="🔍 Ketik nama, nama panggilan, atau NIP..." oninput="dbkCariPegawai(this.value)" onfocus="dbkCariPegawai(this.value)" style="width:100%;padding:12px 14px;border:1.5px solid var(--line);border-radius:10px;font-size:14px;font-family:inherit;box-sizing:border-box"/>';
+    h+='<div id="dbk-peg-hasil" style="display:none;position:absolute;left:0;right:0;top:100%;margin-top:4px;max-height:280px;overflow:auto;background:#fff;border:1.5px solid var(--teal);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.15);z-index:30"></div>';
+    h+='</div>';
+    h+='<div style="font-size:12px;color:var(--muted)">Belum ada pegawai dipilih. Satu pegawai boleh memegang banyak program.</div>';
+  } else {
+    var rec=dbkRecordPengelola(selP.id);
+    var ini=String(selP.nama||'?').trim().charAt(0).toUpperCase();
+    h+='<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;background:linear-gradient(135deg,#1a6b6b 0%,#0f4444 100%);color:#fff;border-radius:12px;padding:14px 18px">';
+    h+='<div style="width:48px;height:48px;border-radius:50%;background:rgba(255,255,255,.2);display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:800;flex-shrink:0">'+_dbkEsc(ini)+'</div>';
+    h+='<div style="flex:1;min-width:200px"><div style="font-size:10px;letter-spacing:1px;text-transform:uppercase;opacity:.7">Pengelola Terpilih'+(rec?' · sudah terdaftar':' · baru')+'</div>';
+    h+='<div style="font-size:17px;font-weight:800">'+_dbkEsc(selP.nama)+(selP.namaPanggilan?' <span style="font-weight:500;opacity:.8;font-size:13px">('+_dbkEsc(selP.namaPanggilan)+')</span>':'')+'</div>';
+    h+='<div style="font-size:12px;opacity:.85;margin-top:2px">NIP '+_dbkEsc(selP.nip||'-')+' · '+_dbkEsc(selP.jabatan||'-')+'</div></div>';
+    h+='<button class="btn btn-sm" onclick="dbkGantiPegawai()" style="background:rgba(255,255,255,.15);color:#fff;border:1px solid rgba(255,255,255,.4)">🔄 Ganti</button>';
+    h+='</div>';
+    h+='<div style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;letter-spacing:.5px;margin:16px 0 8px">2. Centang Program yang Dikelola</div>';
+    h+='<input type="text" id="dbk-form-cari" placeholder="🔍 Cari program..." oninput="dbkFilterKeg(this.value)" style="width:100%;padding:10px 12px;border:1.5px solid var(--line);border-radius:8px;font-size:14px;font-family:inherit;box-sizing:border-box;margin-bottom:8px"/>';
+    h+='<div id="dbk-keg-list" style="max-height:300px;overflow:auto;border:1.5px solid var(--line);border-radius:8px;padding:6px 10px;background:#fafafa"></div>';
+    h+='<div style="display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap">';
+    h+='<button class="btn btn-primary" onclick="dbkSimpanPengelola()">💾 Simpan Pengelola</button>';
+    h+='<button class="btn btn-ghost" onclick="dbkResetFormPengelola()">✖ Batal</button>';
+    h+='<span id="dbk-form-count" style="font-size:12px;color:var(--muted)"></span>';
+    h+='</div>';
+  }
+  h+='</div></div>';
+
+  // Tabel pengelola
+  var list=db.pengelolaProgram.slice().sort(function(a,b){
+    var pa=_dbkPeg(a.pegawaiId), pb=_dbkPeg(b.pegawaiId);
+    return String(pa?pa.nama:'').localeCompare(String(pb?pb.nama:''));
+  });
+  h+='<div class="card"><div class="card-header"><h3>📋 Daftar Pengelola Program ('+list.length+')</h3></div><div class="table-wrap"><table>';
+  h+='<thead><tr><th style="width:40px">No</th><th>Nama Pengelola</th><th>Program / Jenis Kegiatan</th><th style="width:150px">Aksi</th></tr></thead><tbody>';
+  if(!list.length){
+    h+='<tr><td colspan="4" style="text-align:center;padding:28px;color:var(--muted)">Belum ada pengelola program.</td></tr>';
+  }
+  list.forEach(function(r,i){
+    var p=_dbkPeg(r.pegawaiId);
+    var chips='';
+    (r.kegiatanIds||[]).forEach(function(id){
+      var n=_dbkKegNama(id); if(!n) return;
+      chips+='<div style="margin:2px 0"><span style="display:inline-block;background:var(--teal-lt);color:var(--teal);border:1px solid #b2d8d8;border-radius:12px;padding:2px 9px;font-size:11px;margin:0">'+_dbkEsc(n)+'</span></div>';
+    });
+    h+='<tr><td>'+(i+1)+'</td><td><b>'+_dbkEsc(p?p.nama:'(pegawai dihapus)')+'</b><div style="font-size:11px;color:var(--muted)">NIP '+_dbkEsc(p?(p.nip||'-'):'-')+'</div></td>';
+    h+='<td>'+(chips||'<span style="color:var(--muted)">-</span>')+'</td>';
+    h+='<td style="white-space:nowrap"><button class="btn btn-outline btn-sm" onclick="dbkEditPengelola('+r.id+')">✏️ Edit</button> <button class="btn btn-outline btn-sm" style="border-color:#c0392b;color:#c0392b" onclick="dbkHapusPengelola('+r.id+')">🗑</button></td></tr>';
+  });
+  h+='</tbody></table></div></div>';
+  el.innerHTML=h;
+  dbkRenderChecklist();
+}
+
+function dbkRenderChecklist(){
+  var box=document.getElementById('dbk-keg-list'); if(!box) return;
+  var kegs=(db.jenisKegiatan||[]).slice().sort(function(a,b){ return String(a.nama).localeCompare(String(b.nama)); });
+  if(!kegs.length){
+    box.innerHTML='<div style="padding:14px;color:#92400e;font-size:12px">⚠️ Belum ada data Jenis Kegiatan. Isi dulu di menu <b>Jenis Kegiatan</b>.</div>';
+    return;
+  }
+  var h='';
+  kegs.forEach(function(k){
+    var chk=_dbkForm.ids[k.id]?' checked':'';
+    h+='<label class="dbk-ck" data-nama="'+_dbkEsc(String(k.nama).toLowerCase())+'" style="display:flex;gap:8px;align-items:flex-start;padding:6px 4px;font-size:13px;cursor:pointer;border-bottom:1px solid #eee">';
+    h+='<input type="checkbox" value="'+k.id+'"'+chk+' onchange="dbkToggleKeg('+k.id+',this.checked)" style="margin-top:3px"/><span>'+_dbkEsc(k.nama)+'</span></label>';
+  });
+  box.innerHTML=h;
+  dbkHitungForm();
+  var q=document.getElementById('dbk-form-cari');
+  if(q&&q.value) dbkFilterKeg(q.value);
+}
+function dbkHitungForm(){
+  var n=Object.keys(_dbkForm.ids).filter(function(k){ return _dbkForm.ids[k]; }).length;
+  var c=document.getElementById('dbk-form-count');
+  if(c) c.textContent=n+' program dipilih';
+}
+function dbkToggleKeg(id,on){
+  if(on) _dbkForm.ids[id]=true; else delete _dbkForm.ids[id];
+  dbkHitungForm();
+}
+function dbkFilterKeg(q){
+  q=String(q||'').toLowerCase().trim();
+  document.querySelectorAll('#dbk-keg-list .dbk-ck').forEach(function(l){
+    l.style.display=(!q||l.getAttribute('data-nama').indexOf(q)>=0)?'flex':'none';
+  });
+}
+function dbkCariPegawai(q){
+  var box=document.getElementById('dbk-peg-hasil'); if(!box) return;
+  q=String(q||'').toLowerCase().trim();
+  var list=(db.pegawai||[]).filter(function(p){
+    if(!q) return true;
+    return String(p.nama||'').toLowerCase().indexOf(q)>=0 || String(p.namaPanggilan||'').toLowerCase().indexOf(q)>=0 ||
+           String(p.nip||'').replace(/\s+/g,'').indexOf(q.replace(/\s+/g,''))>=0;
+  }).sort(function(a,b){ return String(a.nama).localeCompare(String(b.nama)); }).slice(0,40);
+  var h='';
+  if(!list.length) h='<div style="padding:14px;color:var(--muted);font-size:13px">Pegawai tidak ditemukan.</div>';
+  list.forEach(function(p){
+    var rec=dbkRecordPengelola(p.id);
+    h+='<div onmousedown="dbkPilihPegawaiForm('+p.id+')" style="padding:9px 14px;cursor:pointer;border-bottom:1px solid #eee;display:flex;justify-content:space-between;gap:10px;align-items:center" onmouseenter="this.style.background=\'#e6f4f4\'" onmouseleave="this.style.background=\'\'">';
+    h+='<div><div style="font-weight:600;font-size:13px">'+_dbkEsc(p.nama)+(p.namaPanggilan?' <span style="font-weight:400;color:var(--muted)">('+_dbkEsc(p.namaPanggilan)+')</span>':'')+'</div>';
+    h+='<div style="font-size:11px;color:var(--muted)">'+_dbkEsc(p.jabatan||'-')+' · NIP '+_dbkEsc(p.nip||'-')+'</div></div>';
+    if(rec) h+='<span style="font-size:10px;background:var(--teal-lt);color:var(--teal);border-radius:10px;padding:2px 8px;white-space:nowrap">✓ '+(rec.kegiatanIds||[]).length+' program</span>';
+    h+='</div>';
+  });
+  box.innerHTML=h; box.style.display='block';
+}
+document.addEventListener('click',function(e){
+  var box=document.getElementById('dbk-peg-hasil');
+  if(box && e.target.id!=='dbk-peg-cari' && !box.contains(e.target)) box.style.display='none';
+});
+function dbkPilihPegawaiForm(val){
+  _dbkForm.pegawaiId=val?parseInt(val,10):'';
+  _dbkForm.ids={};
+  var r=_dbkForm.pegawaiId?dbkRecordPengelola(_dbkForm.pegawaiId):null;
+  if(r) (r.kegiatanIds||[]).forEach(function(id){ _dbkForm.ids[id]=true; });
+  renderPengelolaProgram();
+}
+function dbkGantiPegawai(){
+  _dbkForm={pegawaiId:'',ids:{}};
+  renderPengelolaProgram();
+  var i=document.getElementById('dbk-peg-cari'); if(i) i.focus();
+}
+function dbkResetFormPengelola(){
+  _dbkForm={pegawaiId:'',ids:{}};
+  renderPengelolaProgram();
+}
+function dbkEditPengelola(id){
+  var r=db.pengelolaProgram.find(function(x){ return x.id==id; }); if(!r) return;
+  _dbkForm.pegawaiId=r.pegawaiId; _dbkForm.ids={};
+  (r.kegiatanIds||[]).forEach(function(k){ _dbkForm.ids[k]=true; });
+  renderPengelolaProgram();
+  try{ window.scrollTo({top:0,behavior:'smooth'}); }catch(e){}
+}
+function dbkSimpanPengelola(){
+  _dbkInit();
+  if(!_dbkForm.pegawaiId){ showToast('Pilih pegawai dulu','error'); return; }
+  var ids=Object.keys(_dbkForm.ids).filter(function(k){ return _dbkForm.ids[k]; }).map(function(k){ return parseInt(k,10); });
+  if(!ids.length){ showToast('Centang minimal 1 program','error'); return; }
+  var r=dbkRecordPengelola(_dbkForm.pegawaiId);
+  if(r){ r.kegiatanIds=ids; }
+  else{ db.pengelolaProgram.push({id:_dbkNextId(db.pengelolaProgram),pegawaiId:_dbkForm.pegawaiId,kegiatanIds:ids}); }
+  saveDB();
+  showToast('Pengelola program disimpan ✓','success');
+  _dbkForm={pegawaiId:'',ids:{}};
+  renderPengelolaProgram();
+}
+function dbkHapusPengelola(id){
+  var r=db.pengelolaProgram.find(function(x){ return x.id==id; }); if(!r) return;
+  var p=_dbkPeg(r.pegawaiId);
+  if(!confirm('Hapus '+(p?p.nama:'pengelola')+' dari daftar pengelola program?\n\n(Data daftar bayar yang sudah dibuat tidak ikut terhapus.)')) return;
+  db.pengelolaProgram=db.pengelolaProgram.filter(function(x){ return x.id!=id; });
+  saveDB();
+  renderPengelolaProgram();
+}
+
+// ═══════════════════════════════════════════════
+// PANEL: DAFTAR BAYAR KEGIATAN (Pengelola / Manajemen / Admin)
+// ═══════════════════════════════════════════════
+var _dbkState={kegId:null,bulan:0,tahun:0};
+var _DBK_IN='padding:6px 8px;border:1.5px solid var(--line);border-radius:6px;font-size:12px;font-family:inherit;box-sizing:border-box;width:100%;background:#fff';
+
+function dbkGetDaftar(create){
+  _dbkInit();
+  var d=db.daftarBayarKeg.find(function(x){
+    return x.kegiatanId==_dbkState.kegId && x.bulan==_dbkState.bulan && x.tahun==_dbkState.tahun;
+  });
+  if(!d&&create){
+    d={id:_dbkNextId(db.daftarBayarKeg),kegiatanId:_dbkState.kegId,bulan:_dbkState.bulan,tahun:_dbkState.tahun,
+       judul:'',bendLabel:'',bendNama:'',bendNip:'',kepNama:'',kepNip:'',rows:[]};
+    db.daftarBayarKeg.push(d);
+  }
+  return d||null;
+}
+function _dbkPenandatangan(d){
+  var pj=db.pejabat||{};
+  var kep={nama:'',nip:''};
+  if(typeof _getKepalaUPTD==='function'){ try{ kep=_getKepalaUPTD(); }catch(e){} }
+  var bp=pj.bendaharaBokId?_dbkPeg(pj.bendaharaBokId):null;
+  var bNama=bp?bp.nama:(pj.bendaharaBok||'');
+  var bNip=bp?(bp.nip||''):(pj.nipBendaharaBok||'');
+  return {
+    kepNama:(d&&d.kepNama)||kep.nama||'',
+    kepNip:(d&&d.kepNip)||kep.nip||'',
+    bendLabel:(d&&d.bendLabel)||'Bendahara DAK NonFisik',
+    bendNama:(d&&d.bendNama)||bNama,
+    bendNip:(d&&d.bendNip)||bNip
+  };
+}
+function _dbkTotal(d){
+  var t=0; ((d&&d.rows)||[]).forEach(function(r){ t+=(Number(r.vol)||0)*(Number(r.unit)||0); });
+  return t;
+}
+
+function renderDaftarBayarKeg(){
+  _dbkInit();
+  var el=document.getElementById('panel-daftar-bayar-keg'); if(!el) return;
+  document.getElementById('topbar-actions').innerHTML='';
+  var ro=dbkReadOnly();
+  if(!_dbkState.bulan){ var dp0=getPeriodeMgmtDefault(); _dbkState.bulan=dp0.bulan; _dbkState.tahun=dp0.tahun; }
+  var progs=dbkProgramTersedia();
+  var dbkFab=document.getElementById('dbkFloatAdd');
+  if(!dbkFab){
+    dbkFab=document.createElement('button');
+    dbkFab.id='dbkFloatAdd'; dbkFab.className='rpk-float-add'; dbkFab.title='Tambah Baris'; dbkFab.innerHTML='＋';
+    dbkFab.onclick=function(){ dbkTambahBaris(); };
+    document.body.appendChild(dbkFab);
+  }
+  dbkFab.style.display=(progs.length&&!ro)?'flex':'none';
+  if(!_dbkState.bulan){ var dp=getPeriodeMgmtDefault(); _dbkState.bulan=dp.bulan; _dbkState.tahun=dp.tahun; }
+  if(!progs.length){
+    if(ro){
+      var bo='', to='', nw=new Date();
+      NAMA_BULAN_ID.forEach(function(b,i){ bo+='<option value="'+(i+1)+'"'+((i+1)==_dbkState.bulan?' selected':'')+'>'+b+'</option>'; });
+      [nw.getFullYear()-1,nw.getFullYear(),nw.getFullYear()+1].forEach(function(y){ to+='<option value="'+y+'"'+(y==_dbkState.tahun?' selected':'')+'>'+y+'</option>'; });
+      el.innerHTML='<div style="background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:12px 16px;margin-bottom:12px;box-shadow:var(--shadow);display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span style="font-weight:600;font-size:13px">📅 Periode:</span><select id="dbk-bulan" onchange="dbkGantiPeriode()" style="padding:7px 10px;border:1.5px solid var(--line);border-radius:6px;font-size:13px">'+bo+'</select><select id="dbk-tahun" onchange="dbkGantiPeriode()" style="padding:7px 10px;border:1.5px solid var(--line);border-radius:6px;font-size:13px">'+to+'</select></div><div class="card"><div class="card-body" style="padding:30px;text-align:center;color:var(--muted)">Belum ada daftar bayar yang dibuat pengelola untuk '+NAMA_BULAN_ID[_dbkState.bulan-1]+' '+_dbkState.tahun+'.</div></div>';
+      return;
+    }
+    el.innerHTML='<div class="card"><div class="card-body" style="padding:30px;text-align:center;color:var(--muted)">Belum ada program yang Anda kelola. Hubungi Manajemen untuk didaftarkan di menu <b>Pengelola Program</b>.</div></div>';
+    return;
+  }
+  if(!progs.some(function(k){ return k.id==_dbkState.kegId; })) _dbkState.kegId=progs[0].id;
+  var keg=progs.find(function(k){ return k.id==_dbkState.kegId; });
+  var d=dbkGetDaftar(false);
+  var rows=d?d.rows:[];
+  var ttd=_dbkPenandatangan(d);
+  var now=new Date();
+
+  var progOpts='';
+  progs.forEach(function(k){ progOpts+='<option value="'+k.id+'"'+(k.id==_dbkState.kegId?' selected':'')+'>'+_dbkEsc(k.nama)+'</option>'; });
+  var bulanOpts='';
+  NAMA_BULAN_ID.forEach(function(b,i){ bulanOpts+='<option value="'+(i+1)+'"'+((i+1)==_dbkState.bulan?' selected':'')+'>'+b+'</option>'; });
+  var tahunOpts='';
+  [now.getFullYear()-1,now.getFullYear(),now.getFullYear()+1].forEach(function(y){ tahunOpts+='<option value="'+y+'"'+(y==_dbkState.tahun?' selected':'')+'>'+y+'</option>'; });
+
+  var h='';
+  h+='<div style="background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:12px 16px;margin-bottom:12px;box-shadow:var(--shadow)">';
+  h+='<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">';
+  h+='<span style="font-weight:600;font-size:13px">🗂️ Program:</span>';
+  h+='<select id="dbk-prog" onchange="dbkGantiProgram(this.value)" style="flex:1;min-width:240px;padding:7px 10px;border:1.5px solid var(--line);border-radius:6px;font-size:13px;font-family:inherit">'+progOpts+'</select>';
+  h+='<span style="font-weight:600;font-size:13px">📅</span>';
+  h+='<select id="dbk-bulan" onchange="dbkGantiPeriode()" style="padding:7px 10px;border:1.5px solid var(--line);border-radius:6px;font-size:13px">'+bulanOpts+'</select>';
+  h+='<select id="dbk-tahun" onchange="dbkGantiPeriode()" style="padding:7px 10px;border:1.5px solid var(--line);border-radius:6px;font-size:13px">'+tahunOpts+'</select>';
+  h+='</div>';
+  var hMark0=h.length;
+  h+='<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">';
+  h+='<button class="btn btn-outline btn-sm" onclick="dbkTarikJadwal()" style="border-color:#0891b2;color:#0891b2;font-weight:600" title="Isi otomatis dari RPK bulan ini yang jenis kegiatannya sama">📥 Tarik dari RPK</button>';
+  h+='<button class="btn btn-outline btn-sm" onclick="dbkUrutkan()">↕ Urutkan Tanggal</button>';
+  h+='<button class="btn btn-outline btn-sm" onclick="dbkHapusSemua()" style="border-color:#c0392b;color:#c0392b;font-weight:600">🗑 Hapus Semua</button>';
+  h+='<button class="btn btn-outline btn-sm" onclick="dbkCetak()" style="margin-left:auto;border-color:var(--teal);color:var(--teal);font-weight:600">🖨 Cetak</button>';
+  h+='<button class="btn btn-sm" onclick="dbkSimpan()" style="background:#16a34a;color:#fff;font-weight:700">💾 Simpan</button>';
+  if(ro){
+    h=h.slice(0,hMark0);
+    var pgl=[]; db.pengelolaProgram.forEach(function(x){ if((x.kegiatanIds||[]).some(function(i){ return i==_dbkState.kegId; })){ var pp=_dbkPeg(x.pegawaiId); if(pp) pgl.push(pp.nama); } });
+    h+='<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px"><span style="font-size:12px;color:var(--muted)">👁 Hanya lihat · Pengelola: <b style="color:var(--ink)">'+_dbkEsc(pgl.join(', ')||'-')+'</b></span>';
+    h+='<button class="btn btn-outline btn-sm" onclick="dbkCetak()" style="margin-left:auto;border-color:var(--teal);color:var(--teal);font-weight:600">🖨 Cetak</button></div>';
+  }
+  h+='</div></div>';
+
+  // Pengaturan judul & penandatangan
+  var hMark1=h.length;
+  h+='<details style="background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:10px 16px;margin-bottom:12px"><summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--teal)">✏️ Judul & Penandatangan (opsional)</summary>';
+  h+='<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:10px">';
+  h+='<div style="grid-column:1/-1"><label style="font-size:11px;color:var(--muted)">Judul kegiatan di cetakan (kosong = nama program)</label><input type="text" style="'+_DBK_IN+'" value="'+_dbkEsc(d?d.judul:'')+'" placeholder="'+_dbkEsc(keg.nama)+'" onchange="dbkSetField(\'judul\',this.value)"/></div>';
+  h+='<div><label style="font-size:11px;color:var(--muted)">Kepala Puskesmas — Nama</label><input type="text" style="'+_DBK_IN+'" value="'+_dbkEsc(ttd.kepNama)+'" onchange="dbkSetField(\'kepNama\',this.value)"/></div>';
+  h+='<div><label style="font-size:11px;color:var(--muted)">Kepala Puskesmas — NIP</label><input type="text" style="'+_DBK_IN+'" value="'+_dbkEsc(ttd.kepNip)+'" onchange="dbkSetField(\'kepNip\',this.value)"/></div>';
+  h+='<div><label style="font-size:11px;color:var(--muted)">Jabatan bendahara</label><input type="text" style="'+_DBK_IN+'" value="'+_dbkEsc(ttd.bendLabel)+'" onchange="dbkSetField(\'bendLabel\',this.value)"/></div>';
+  h+='<div><label style="font-size:11px;color:var(--muted)">Bendahara — Nama</label><input type="text" style="'+_DBK_IN+'" value="'+_dbkEsc(ttd.bendNama)+'" onchange="dbkSetField(\'bendNama\',this.value)"/></div>';
+  h+='<div><label style="font-size:11px;color:var(--muted)">Bendahara — NIP</label><input type="text" style="'+_DBK_IN+'" value="'+_dbkEsc(ttd.bendNip)+'" onchange="dbkSetField(\'bendNip\',this.value)"/></div>';
+  h+='</div></details>';
+  if(ro) h=h.slice(0,hMark1);
+
+  // Tabel
+  h+='<div class="card"><div class="card-header"><h3>💰 Daftar Bayar Transport Petugas — '+NAMA_BULAN_ID[_dbkState.bulan-1]+' '+_dbkState.tahun+'</h3></div>';
+  h+='<div class="table-wrap"><table style="min-width:980px"><thead><tr>';
+  h+='<th style="width:36px">No</th><th style="min-width:220px">Nama / NIP</th><th style="width:130px">Pangkat/Gol</th><th style="width:110px">Jabatan</th><th style="min-width:190px">Tempat & Tanggal Perjalanan</th><th style="width:76px">Vol (x)</th><th style="width:130px">Unit Cost</th><th style="width:110px;text-align:right">Jumlah Terima</th><th style="width:44px"></th>';
+  h+='</tr></thead><tbody id="dbk-tbody">';
+  if(!rows.length){
+    h+='<tr><td colspan="9" style="text-align:center;padding:28px;color:var(--muted)">'+(ro?'Belum ada daftar bayar pada periode ini.':'Belum ada baris. Klik <b>➕ Tambah Baris</b> atau <b>📥 Tarik dari RPK</b>.')+'</td></tr>';
+  }
+  rows.forEach(function(r,i){ h+=ro?dbkRowHTMLRO(r,i):dbkRowHTML(r,i); });
+  h+='</tbody><tfoot><tr style="background:var(--teal-lt);font-weight:700"><td colspan="7" style="text-align:right">Total</td><td id="dbk-total" style="text-align:right">'+_dbkRp(_dbkTotal(d))+'</td><td></td></tr></tfoot></table></div>';
+  var hMark2=h.length;
+  h+='<div style="padding:12px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-top:1px solid var(--line)"><button class="btn btn-primary btn-sm" onclick="dbkTambahBaris()" style="padding:8px 18px">➕ Tambah Baris</button><button class="btn btn-sm" onclick="dbkSimpan()" style="background:#16a34a;color:#fff;font-weight:700;padding:8px 18px">💾 Simpan Daftar Bayar</button><span id="dbk-status" style="font-size:12px;color:var(--muted)">Ubah data lalu klik Simpan.</span></div>';
+  if(ro) h=h.slice(0,hMark2);
+  h+='<div style="padding:10px 16px;font-size:12px;color:var(--muted)">Terbilang: <b id="dbk-terbilang" style="color:var(--ink)">'+(_dbkTotal(d)>0?_dbkEsc(_dbkTerbilangRupiah(_dbkTotal(d))):'-')+'</b></div></div>';
+  el.innerHTML=h;
+}
+
+function dbkRowHTMLRO(r,i){
+  var p=_dbkPeg(r.pegawaiId);
+  var t=/^\d{4}-\d{2}-\d{2}$/.test(r.tanggal||'')?(r.tanggal.slice(8,10)+'/'+r.tanggal.slice(5,7)+'/'+r.tanggal.slice(0,4)):'';
+  var jml=(Number(r.vol)||0)*(Number(r.unit)||0);
+  var h='<tr><td style="text-align:center">'+(i+1)+'</td>';
+  h+='<td><b>'+_dbkEsc(p?p.nama:'-')+'</b><div style="font-size:11px;color:var(--muted);font-family:monospace">'+_dbkEsc(p?(p.nip||'-'):'')+'</div></td>';
+  h+='<td style="font-size:12px">'+_dbkEsc(p?(p.pangkat||'-'):'')+'</td><td style="font-size:12px">'+_dbkEsc(p?(p.jabatan||'-'):'')+'</td>';
+  h+='<td style="font-size:12px">'+_dbkEsc(r.tempat)+'<div style="color:var(--muted)">'+_dbkEsc(t)+'</div></td>';
+  h+='<td style="text-align:center">'+(Number(r.vol)||0)+'</td><td style="text-align:right">'+_dbkRp(r.unit)+'</td>';
+  h+='<td style="text-align:right;font-weight:600">'+_dbkRp(jml)+'</td><td></td></tr>';
+  return h;
+}
+function dbkRowHTML(r,i){
+  var pegs=(db.pegawai||[]).slice().sort(function(a,b){ return String(a.nama).localeCompare(String(b.nama)); });
+  var p=_dbkPeg(r.pegawaiId);
+  var opts='<option value="">— Pilih pegawai —</option>';
+  pegs.forEach(function(x){ opts+='<option value="'+x.id+'"'+(x.id==r.pegawaiId?' selected':'')+'>'+_dbkEsc(x.nama)+'</option>'; });
+  var jml=(Number(r.vol)||0)*(Number(r.unit)||0);
+  var h='<tr>';
+  h+='<td style="text-align:center">'+(i+1)+'</td>';
+  h+='<td><input type="text" autocomplete="off" style="'+_DBK_IN+';font-weight:600" placeholder="🔍 Cari nama / panggilan..." value="'+_dbkEsc(p?p.nama:'')+'" onfocus="this.select();dbkDdPeg(this,'+r.id+')" oninput="dbkDdPeg(this,'+r.id+')" onblur="dbkDdTutupPeg(this,'+r.id+')"/>';
+  h+='<div style="font-size:11px;color:var(--muted);margin-top:3px;font-family:monospace">'+_dbkEsc(p?(p.nip||'-'):'')+'</div></td>';
+  h+='<td style="font-size:12px">'+_dbkEsc(p?(p.pangkat||'-'):'')+'</td>';
+  h+='<td style="font-size:12px">'+_dbkEsc(p?(p.jabatan||'-'):'')+'</td>';
+  h+='<td><input type="text" style="'+_DBK_IN+';margin-bottom:4px" autocomplete="off" placeholder="🔍 Cari / ketik tempat..." value="'+_dbkEsc(r.tempat)+'" onfocus="dbkDdLok(this,'+r.id+')" oninput="dbkDdLok(this,'+r.id+')" onblur="setTimeout(dbkDdTutup,150)" onchange="dbkSetRow('+r.id+',\'tempat\',this.value)"/>';
+  h+='<input type="date" style="'+_DBK_IN+'" value="'+_dbkEsc(r.tanggal)+'" onchange="dbkSetRow('+r.id+',\'tanggal\',this.value)"/></td>';
+  h+='<td><input type="number" min="0" step="1" style="'+_DBK_IN+';padding:6px 4px;text-align:center" value="'+(r.vol==null?1:r.vol)+'" onchange="dbkSetRow('+r.id+',\'vol\',this.value)"/></td>';
+  h+='<td><input type="number" min="0" step="1000" style="'+_DBK_IN+';padding:6px 6px;text-align:right" value="'+(r.unit||0)+'" onchange="dbkSetRow('+r.id+',\'unit\',this.value)"/></td>';
+  h+='<td id="dbk-j-'+r.id+'" style="text-align:right;font-weight:600">'+_dbkRp(jml)+'</td>';
+  h+='<td style="text-align:center"><button class="btn btn-ghost btn-sm" style="color:#c0392b" title="Hapus baris" onclick="dbkHapusBaris('+r.id+')">🗑</button></td>';
+  h+='</tr>';
+  return h;
+}
+
+function dbkHapusSemua(){
+  if(dbkReadOnly()) return;
+  var d=dbkGetDaftar(false);
+  if(!d||!d.rows.length){ showToast('Tidak ada baris untuk dihapus','error'); return; }
+  if(!confirm('Hapus SEMUA '+d.rows.length+' baris daftar bayar '+NAMA_BULAN_ID[_dbkState.bulan-1]+' '+_dbkState.tahun+'?\n\nTindakan ini tidak bisa dibatalkan.')) return;
+  d.rows=[];
+  saveDB();
+  renderDaftarBayarKeg();
+  showToast('Semua baris dihapus','success');
+}
+function dbkSimpan(){
+  var d=dbkGetDaftar(false);
+  try{ if(typeof window.flushSave==='function') window.flushSave(); else saveDB(); }catch(e){ saveDB(); }
+  var jam=new Date().toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'});
+  var st=document.getElementById('dbk-status');
+  if(st){ st.style.color='#16a34a'; st.textContent='✓ Tersimpan pukul '+jam+(d?' · '+d.rows.length+' baris':''); }
+  showToast('Daftar bayar tersimpan ✓','success');
+}
+// ── Dropdown pencarian (nama pegawai & lokasi) ──
+var _dbkDdItems=[];
+function _dbkDdBox(){
+  var b=document.getElementById('dbk-dd');
+  if(!b){
+    b=document.createElement('div'); b.id='dbk-dd';
+    b.style.cssText='display:none;position:fixed;z-index:20000;max-height:260px;overflow:auto;background:#fff;border:1.5px solid var(--teal);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.18);min-width:260px';
+    document.body.appendChild(b);
+  }
+  return b;
+}
+function _dbkDdTampil(inp,html){
+  var b=_dbkDdBox(), r=inp.getBoundingClientRect();
+  b.innerHTML=html;
+  b.style.left=Math.max(4,Math.min(r.left,window.innerWidth-b.offsetWidth-4))+'px';
+  b.style.width=Math.max(r.width,300)+'px';
+  var below=window.innerHeight-r.bottom;
+  if(below<200 && r.top>below){ b.style.top='auto'; b.style.bottom=(window.innerHeight-r.top+2)+'px'; }
+  else{ b.style.bottom='auto'; b.style.top=(r.bottom+2)+'px'; }
+  b.style.display='block';
+}
+function dbkDdTutup(){ var b=document.getElementById('dbk-dd'); if(b) b.style.display='none'; }
+function dbkDdPeg(inp,rid){
+  var q=String(inp.value||'').toLowerCase().trim();
+  var list=(db.pegawai||[]).filter(function(p){
+    if(!q) return true;
+    return String(p.nama||'').toLowerCase().indexOf(q)>=0||String(p.namaPanggilan||'').toLowerCase().indexOf(q)>=0||
+           String(p.nip||'').replace(/\s+/g,'').indexOf(q.replace(/\s+/g,''))>=0;
+  }).sort(function(a,b){ return String(a.nama).localeCompare(String(b.nama)); }).slice(0,40);
+  var h='';
+  if(!list.length) h='<div style="padding:12px;color:var(--muted);font-size:12px">Pegawai tidak ditemukan.</div>';
+  list.forEach(function(p){
+    h+='<div onmousedown="dbkPickPeg('+rid+','+p.id+')" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid #eee" onmouseenter="this.style.background=\'#e6f4f4\'" onmouseleave="this.style.background=\'\'">';
+    h+='<div style="font-size:13px;font-weight:600">'+_dbkEsc(p.nama)+(p.namaPanggilan?' <span style="font-weight:400;color:var(--muted)">('+_dbkEsc(p.namaPanggilan)+')</span>':'')+'</div>';
+    h+='<div style="font-size:11px;color:var(--muted)">'+_dbkEsc(p.jabatan||'-')+' · NIP '+_dbkEsc(p.nip||'-')+'</div></div>';
+  });
+  _dbkDdTampil(inp,h);
+}
+function dbkPickPeg(rid,pid){ dbkDdTutup(); dbkSetRow(rid,'pegawaiId',String(pid)); }
+function dbkDdTutupPeg(inp,rid){
+  setTimeout(function(){
+    dbkDdTutup();
+    var d=dbkGetDaftar(false); var r=d?d.rows.find(function(x){ return x.id==rid; }):null;
+    var p=r?_dbkPeg(r.pegawaiId):null;
+    if(document.body.contains(inp)) inp.value=p?p.nama:'';
+  },120);
+}
+function dbkDdLok(inp,rid){
+  var q=String(inp.value||'').toLowerCase().trim();
+  var list=(db.lokasi||[]).filter(function(l){
+    if(!q) return true;
+    return String(l.nama||'').toLowerCase().indexOf(q)>=0||String(l.desa||'').toLowerCase().indexOf(q)>=0||String(l.kecamatan||'').toLowerCase().indexOf(q)>=0;
+  }).sort(function(a,b){ return String(a.nama).localeCompare(String(b.nama)); }).slice(0,40);
+  _dbkDdItems=list.map(function(l){ return l.nama||''; });
+  var h='';
+  if(!list.length) h='<div style="padding:12px;color:var(--muted);font-size:12px">Tidak ada di daftar lokasi — teks yang diketik akan dipakai apa adanya.</div>';
+  list.forEach(function(l,i){
+    h+='<div onmousedown="event.preventDefault();dbkPickLok('+rid+','+i+')" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid #eee" onmouseenter="this.style.background=\'#e6f4f4\'" onmouseleave="this.style.background=\'\'">';
+    h+='<div style="font-size:13px;font-weight:600">'+_dbkEsc(l.nama)+'</div>';
+    h+='<div style="font-size:11px;color:var(--muted)">'+_dbkEsc([l.jenis,l.desa,l.kecamatan].filter(Boolean).join(' · '))+'</div></div>';
+  });
+  _dbkDdTampil(inp,h);
+}
+function dbkPickLok(rid,i){
+  var nama=_dbkDdItems[i]||'';
+  try{ if(document.activeElement&&document.activeElement.blur) document.activeElement.blur(); }catch(e){}
+  dbkDdTutup();
+  dbkSetRow(rid,'tempat',nama);
+  var d=dbkGetDaftar(false); if(d){ renderDaftarBayarKeg(); }
+}
+document.addEventListener('mousedown',function(e){
+  var b=document.getElementById('dbk-dd');
+  if(b && b.style.display!=='none' && !b.contains(e.target) && !(e.target.tagName==='INPUT' && e.target.getAttribute('oninput')&&e.target.getAttribute('oninput').indexOf('dbkDd')===0)) b.style.display='none';
+});
+function dbkGantiProgram(v){ _dbkState.kegId=parseInt(v,10); renderDaftarBayarKeg(); }
+function dbkGantiPeriode(){
+  _dbkState.bulan=parseInt(document.getElementById('dbk-bulan').value,10);
+  _dbkState.tahun=parseInt(document.getElementById('dbk-tahun').value,10);
+  try{ setPeriodeMgmt(_dbkState.bulan,_dbkState.tahun); }catch(e){}
+  renderDaftarBayarKeg();
+}
+function dbkSetField(f,val){
+  if(dbkReadOnly()) return;
+  var d=dbkGetDaftar(true);
+  d[f]=String(val||'').trim();
+  saveDB();
+}
+function dbkTambahBaris(){
+  if(dbkReadOnly()) return;
+  var d=dbkGetDaftar(true);
+  var last=d.rows.length?d.rows[d.rows.length-1]:null;
+  d.rows.push({id:_dbkNextId(d.rows),pegawaiId:null,tempat:last?last.tempat:'',tanggal:last?last.tanggal:'',vol:1,unit:last?last.unit:0});
+  saveDB();
+  renderDaftarBayarKeg();
+  try{
+    var trs=document.querySelectorAll('#dbk-tbody tr');
+    var tr=trs[trs.length-1];
+    if(tr){ tr.scrollIntoView({behavior:'smooth',block:'center'}); var sl=tr.querySelector('select'); if(sl) sl.focus(); }
+  }catch(e){}
+}
+function dbkHapusBaris(rid){
+  if(dbkReadOnly()) return;
+  var d=dbkGetDaftar(false); if(!d) return;
+  if(!confirm('Hapus baris ini?')) return;
+  d.rows=d.rows.filter(function(r){ return r.id!=rid; });
+  saveDB();
+  renderDaftarBayarKeg();
+}
+function dbkSetRow(rid,f,val){
+  if(dbkReadOnly()) return;
+  var d=dbkGetDaftar(false); if(!d) return;
+  var r=d.rows.find(function(x){ return x.id==rid; }); if(!r) return;
+  if(f==='vol'||f==='unit'){ r[f]=Math.max(0,parseFloat(val)||0); }
+  else if(f==='pegawaiId'){ r.pegawaiId=val?parseInt(val,10):null; }
+  else{ r[f]=val; }
+  saveDB();
+  if(f==='pegawaiId'){ renderDaftarBayarKeg(); return; }
+  var c=document.getElementById('dbk-j-'+rid);
+  if(c) c.textContent=_dbkRp((Number(r.vol)||0)*(Number(r.unit)||0));
+  var t=_dbkTotal(d);
+  var te=document.getElementById('dbk-total'); if(te) te.textContent=_dbkRp(t);
+  var tb=document.getElementById('dbk-terbilang'); if(tb) tb.textContent=t>0?_dbkTerbilangRupiah(t):'-';
+}
+function dbkUrutkan(){
+  if(dbkReadOnly()) return;
+  var d=dbkGetDaftar(false); if(!d||!d.rows.length) return;
+  d.rows.sort(function(a,b){
+    var ta=a.tanggal||'9999', tb=b.tanggal||'9999';
+    if(ta!==tb) return ta<tb?-1:1;
+    var pa=_dbkPeg(a.pegawaiId), pb=_dbkPeg(b.pegawaiId);
+    return String(pa?pa.nama:'').localeCompare(String(pb?pb.nama:''));
+  });
+  saveDB();
+  renderDaftarBayarKeg();
+  showToast('Diurutkan berdasarkan tanggal','success');
+}
+function _dbkBiayaJadwal(j,pid){
+  var p=_dbkPeg(pid);
+  var snap=(j.snapshotPegawai||[]).find(function(x){ return x.id==pid; });
+  var tmp=(snap&&snap.tempatBerangkat)||(p&&p.tempatBerangkat)||'UPTD Puskesmas Baniona';
+  return (j.biayaPerTempat&&j.biayaPerTempat[tmp]!==undefined)?j.biayaPerTempat[tmp]:(j.biayaTransport||0);
+}
+function dbkTarikJadwal(){
+  if(dbkReadOnly()) return;
+  var keg=(db.jenisKegiatan||[]).find(function(k){ return k.id==_dbkState.kegId; }); if(!keg) return;
+  var norm=function(s){ return String(s||'').replace(/\s+/g,' ').trim().toLowerCase(); };
+  var prefix=_dbkState.tahun+'-'+String(_dbkState.bulan).padStart(2,'0');
+  var js=(db.jadwal||[]).filter(function(j){
+    return norm(j.maksud)===norm(keg.nama) && String(j.tanggal||'').slice(0,7)===prefix;
+  }).sort(function(a,b){ return a.tanggal<b.tanggal?-1:(a.tanggal>b.tanggal?1:0); });
+  if(!js.length){ showToast('Tidak ada kegiatan RPK "'+keg.nama+'" pada bulan ini','error'); return; }
+  var d=dbkGetDaftar(true);
+  var tambah=0;
+  js.forEach(function(j){
+    var lok=(db.lokasi||[]).find(function(l){ return l.id===j.lokasiId; });
+    var tempat=lok?(lok.nama||''):'';
+    [j.pegawaiUtamaId].concat(j.pengikutIds||[]).forEach(function(pid){
+      if(pid==null) return;
+      var ada=d.rows.some(function(r){ return r.pegawaiId==pid && r.tanggal===j.tanggal && r.tempat===tempat; });
+      if(ada) return;
+      d.rows.push({id:_dbkNextId(d.rows),pegawaiId:pid,tempat:tempat,tanggal:j.tanggal,vol:1,unit:_dbkBiayaJadwal(j,pid)});
+      tambah++;
+    });
+  });
+  saveDB();
+  renderDaftarBayarKeg();
+  showToast(tambah?(tambah+' baris ditarik dari RPK ✓'):'Semua baris dari jadwal sudah ada','success');
+}
+
+// ── Cetak (format F4 sesuai contoh) ────────────
+function dbkCetak(){
+  var d=dbkGetDaftar(false);
+  if(!d||!d.rows.length){ showToast('Belum ada baris untuk dicetak','error'); return; }
+  var keg=(db.jenisKegiatan||[]).find(function(k){ return k.id==_dbkState.kegId; });
+  var judul=String((d.judul||'').trim()||(keg?keg.nama:'')).toUpperCase();
+  var ttd=_dbkPenandatangan(d);
+  var total=_dbkTotal(d);
+  var tglFmt=function(t){ if(!/^\d{4}-\d{2}-\d{2}$/.test(t||'')) return ''; return t.slice(8,10)+'/'+t.slice(5,7)+'/'+t.slice(0,4); };
+
+  var rowsHtml='';
+  d.rows.forEach(function(r,i){
+    var p=_dbkPeg(r.pegawaiId);
+    var jml=(Number(r.vol)||0)*(Number(r.unit)||0);
+    rowsHtml+='<tr>';
+    rowsHtml+='<td class="c">'+(i+1)+'</td>';
+    rowsHtml+='<td class="nm"><div class="a">'+_dbkEsc(p?p.nama:'')+'</div><div class="b">'+_dbkEsc(p?(p.nip||''):'')+'</div></td>';
+    rowsHtml+='<td class="c">'+_dbkEsc(p?(p.pangkat||'-'):'')+'</td>';
+    rowsHtml+='<td class="c">'+_dbkEsc(p?(p.jabatan||''):'')+'</td>';
+    rowsHtml+='<td class="nm"><div class="a c">'+_dbkEsc(r.tempat)+'</div><div class="b c">'+_dbkEsc(tglFmt(r.tanggal))+'</div></td>';
+    rowsHtml+='<td class="c">'+(Number(r.vol)||0)+'</td>';
+    rowsHtml+='<td class="r">'+_dbkRp(r.unit)+'</td>';
+    rowsHtml+='<td class="r">'+_dbkRp(jml)+'</td>';
+    rowsHtml+='<td></td>';
+    rowsHtml+='</tr>';
+  });
+
+  var css='@page{size:215mm 330mm;margin:12mm 12mm 14mm}'
+    +'*{box-sizing:border-box}'
+    +'body{font-family:Arial,Helvetica,sans-serif;font-size:9.5pt;color:#000;margin:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}'
+    +'.jd{text-align:center;font-weight:bold;font-size:11pt;line-height:1.55;margin-bottom:12px;padding-bottom:8px;border-bottom:2.5px double #000}'
+    +'.jd .sub{font-size:10pt}'
+    +'table.t{width:100%;border-collapse:collapse;table-layout:fixed}'
+    +'table.t th,table.t td{border:1px solid #000;padding:4px 6px;vertical-align:middle;word-wrap:break-word}'
+    +'table.t th{text-align:center;font-weight:bold;font-size:9pt;background:#e5e7eb;padding:6px 4px}'
+    +'table.t thead{display:table-header-group}'
+    +'table.t tr{page-break-inside:avoid}'
+    +'table.t tbody tr{height:34px}'
+    +'td.c{text-align:center}td.r{text-align:right;white-space:nowrap}'
+    +'td.nm .a{padding:2px 0 3px;border-bottom:1px solid #000;font-weight:bold}td.nm .b{padding:3px 0 1px;font-size:9pt}'
+    +'td.tp .a{padding:2px 0 3px;border-bottom:1px solid #000;text-align:center}td.tp .b{padding:3px 0 1px;text-align:center;font-size:9pt}'
+    +'tr.tot td{font-weight:bold;background:#f3f4f6;height:30px;font-size:10pt}'
+    +'.ft{margin-top:16px;page-break-inside:avoid}'
+    +'.tb{border:1px solid #000;padding:6px 10px;margin-bottom:16px;font-size:10pt}'
+    +'.ttd{width:100%;border-collapse:collapse}.ttd td{width:50%;text-align:center;vertical-align:top;font-size:10pt;line-height:1.5}'
+    +'.sp{height:70px}.nmttd{font-weight:bold;text-decoration:underline}';
+
+  var html='<!DOCTYPE html><html><head><meta charset="utf-8"><title>Daftar Bayar '+_dbkEsc(judul)+'</title><style>'+css+'</style></head><body>';
+  html+='<div class="jd">DAFTAR BAYAR TRANSPORT PETUGAS<br><span class="sub">KEGIATAN '+_dbkEsc(judul)+'<br>BULAN '+NAMA_BULAN_ID[_dbkState.bulan-1].toUpperCase()+' '+_dbkState.tahun+'<br>PUSKESMAS BANIONA</span></div>';
+  html+='<table class="t"><colgroup><col style="width:4.5%"><col style="width:22%"><col style="width:13%"><col style="width:10%"><col style="width:17%"><col style="width:5.5%"><col style="width:9%"><col style="width:10%"><col style="width:9%"></colgroup>';
+  html+='<thead><tr><th>NO</th><th>Nama / NIP</th><th>Pangkat / Gol</th><th>Jabatan</th><th>Tempat dan Tanggal Perjalanan</th><th>Vol (x)</th><th>Unit Cost</th><th>Jumlah Terima</th><th>Tanda Tangan</th></tr></thead><tbody>';
+  html+=rowsHtml.replace(/<td class="nm"><div class="a c">/g,'<td class="tp"><div class="a">').replace(/<div class="b c">/g,'<div class="b">');
+  html+='<tr class="tot"><td colspan="7" class="r" style="text-align:center">TOTAL</td><td class="r">'+_dbkRp(total)+'</td><td></td></tr>';
+  html+='</tbody></table>';
+  html+='<div class="ft"><div class="tb"><b>Terbilang :</b> <i><b>'+_dbkEsc(_dbkTerbilangRupiah(total))+'</b></i></div>';
+  html+='<table class="ttd"><tr><td>Mengetahui<br>Kepala Puskesmas Baniona<div class="sp"></div><span class="nmttd">'+_dbkEsc(ttd.kepNama)+'</span><br>NIP. '+_dbkEsc(ttd.kepNip)+'</td>';
+  html+='<td>Lunas Dibayar<br>'+_dbkEsc(ttd.bendLabel)+'<div class="sp"></div><span class="nmttd">'+_dbkEsc(ttd.bendNama)+'</span><br>NIP. '+_dbkEsc(String(ttd.bendNip).replace(/\s+/g,''))+'</td></tr></table></div>';
+  html+='</body></html>';
+
+  var win=window.open('','_blank','width=900,height=1200');
+  if(!win){ showToast('Pop-up diblokir browser — izinkan pop-up lalu coba lagi','error'); return; }
+  win.document.write(html);
+  win.document.close();
+  setTimeout(function(){ try{ win.print(); }catch(e){} },500);
+}
 
 </script>
 
