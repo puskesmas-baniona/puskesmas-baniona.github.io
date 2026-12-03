@@ -12175,11 +12175,14 @@ function _prSaldoAkhirBulan(b,t,depth){
   return _prBacaDataBulan(b,t).then(function(d){
     if(!d||d.deleted) return null;
     const tersimpan=_prSaldoDariData(d);
-    if(tersimpan) return tersimpan;
-    if(depth>=6 || !(d.rows&&d.rows.some(function(r){return r&&r.nama&&String(r.nama).trim();}))) return null;
+    const adaRows=!!(d.rows&&d.rows.some(function(r){return r&&r.nama&&String(r.nama).trim();}));
+    // Saldo tersimpan bisa usang (mis. ambil libur dipakai setelah saldo disimpan) → SELALU hitung ulang dari data bulan itu.
+    // Saldo tersimpan hanya dipakai bila data baris kosong atau rantai bulan sebelumnya terlalu panjang.
+    if(!adaRows || depth>=4) return tersimpan;
     const pv=_prBulanSebelumnya(b,t);
     return _prSaldoAkhirBulan(pv.b,pv.t,depth+1).then(function(sa){
-      return _prHitungSaldoDariData(d,b,t,sa||{});
+      try{ return _prHitungSaldoDariData(d,b,t,sa||{}); }
+      catch(e){ console.warn('[Saldo] hitung ulang gagal, pakai saldo tersimpan:',e); return tersimpan; }
     });
   });
 }
@@ -12682,6 +12685,7 @@ function onBulanChange(){
       // Simpan data bulan lama dulu
       const oldKey=getDbKey(_activeBulan, _activeTahun);
       try{
+        if(submitted){ try{ _prBonusSaldo=_prHitungSaldoAkhir(); }catch(e){} }
         const oldData={
           rows:_prRowsForSave(), submitted, published, tanggalMerah, tanggalCuti, keteranganTH, ambilLiburUsed, kuotaManual,
           bonusSaldo: _prBonusSaldo||undefined,
