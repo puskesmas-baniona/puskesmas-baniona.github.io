@@ -5163,7 +5163,8 @@ function genST(d) {
   if (isGroup) {
     const semua = [peg, ...pengikut];
     isiPegawai = `
-    <table style="width:100%;border-collapse:collapse;margin:6px 0 10px;table-layout:auto">
+    <table style="width:100%;border-collapse:collapse;margin:6px 0 10px;table-layout:fixed">
+      <colgroup><col style="width:6%"><col style="width:27%"><col style="width:25%"><col style="width:24%"><col style="width:18%"></colgroup>
       <tr>
         <th style="border:1px solid #000;padding:3px 4px;text-align:center;font-size:11pt;white-space:nowrap">NO.</th>
         <th style="border:1px solid #000;padding:3px 4px;text-align:center;font-size:11pt;white-space:nowrap">NAMA</th>
@@ -5173,10 +5174,10 @@ function genST(d) {
       </tr>
       ${semua.map((p, i) => `<tr>
         <td style="border:1px solid #000;padding:3px 4px;text-align:center;font-size:11pt;white-space:nowrap">${i + 1}</td>
-        <td style="border:1px solid #000;padding:3px 4px;font-size:11pt;white-space:nowrap">${p.nama}</td>
+        <td style="border:1px solid #000;padding:3px 4px;font-size:11pt">${p.nama}</td>
         <td style="border:1px solid #000;padding:3px 4px;font-size:11pt;white-space:nowrap">${p.nip.replace(/\s/g,'')}</td>
-        <td style="border:1px solid #000;padding:3px 4px;font-size:11pt;white-space:nowrap">${p.pangkat}</td>
-        <td style="border:1px solid #000;padding:3px 4px;font-size:11pt;white-space:nowrap">${p.jabatan}</td>
+        <td style="border:1px solid #000;padding:3px 4px;font-size:11pt">${p.pangkat}</td>
+        <td style="border:1px solid #000;padding:3px 4px;font-size:11pt">${p.jabatan}</td>
       </tr>`).join('')}
     </table>`;
   } else {
@@ -5252,10 +5253,12 @@ function genSPPD(d) {
     if(_prefiksMatch) tmpKedudukan = _prefiksMatch[1].trim();
   }
 
-  // Saat pengikut >= 4, kurangi ukuran font dan padding agar muat 1 halaman tanpa mengubah format
-  const banyak = pengikut.length >= 4;
-  const fsSurat = banyak ? '10.5pt' : '12pt';
-  const pd      = banyak ? '3px 7px' : '5px 10px';
+  // Ukuran huruf SELALU sama (12pt) untuk semua SPPD. Hanya jarak antar baris yang dirapatkan bila pengikut banyak.
+  const banyak = false;
+  const fsSurat = '12pt';
+  const _lokPanjang = String(namaLok||'').length > 28;
+  const _np = pengikut.length + (_lokPanjang ? 1 : 0);
+  const pd      = _np >= 4 ? '1px 8px' : (_np >= 3 ? '2px 10px' : '5px 10px');
 
   // ── Tabel SPPD: 2 kolom (kiri | kanan), nomor baris ada di teks kolom kiri
   const td  = (txt, rs=1, cs=1, align='left', vAlign='top') =>
@@ -8573,6 +8576,7 @@ function renderRPK(){
       <!-- Aksi — langsung setelah periode, tanpa divider, wrap jika sempit -->
       <div style="display:flex;gap:5px;flex-wrap:wrap;margin-left:auto">
         <button class="btn btn-primary btn-sm" onclick="previewRPK()" style="font-size:12px;padding:5px 9px;white-space:nowrap" title="Cetak Rencana Pelaksanaan Kegiatan">🖨 Cetak RPK</button>
+        <button class="btn btn-primary btn-sm" onclick="rpkPilihTanggalCetak()" style="font-size:12px;padding:5px 9px;white-space:nowrap;background:#0f766e;border-color:#0f766e" title="Pilih tanggal/rentang tanggal lalu cetak RPK per tanggal">🖨 Cetak Per Tanggal</button>
         <button class="btn btn-outline btn-sm" onclick="rpkFinalizeNomor(parseInt(document.getElementById('rpk-bulan').value),parseInt(document.getElementById('rpk-tahun').value))" style="border-color:#15803d;color:#15803d;font-weight:600;font-size:12px;padding:5px 9px;white-space:nowrap" title="Nomori ulang semua jadwal bulan ini">📋 Finalisasi</button>
         <button class="btn btn-outline btn-sm" onclick="rpkBatalFinalisasi(parseInt(document.getElementById('rpk-bulan').value),parseInt(document.getElementById('rpk-tahun').value))" style="border-color:#b45309;color:#b45309;font-weight:600;font-size:12px;padding:5px 9px;white-space:nowrap" title="Hapus nomor surat dari semua jadwal bulan ini yang belum dikirim">↩ Batal Finalisasi</button>
         <button class="btn btn-outline btn-sm" onclick="rpkPerbaruiData()" style="border-color:#0891b2;color:#0891b2;font-weight:600;font-size:12px;padding:5px 9px;white-space:nowrap" title="Sinkronkan data pegawai & lokasi terbaru ke semua jadwal dan surat tugas bulan ini">🔄 Perbarui</button>
@@ -9352,15 +9356,135 @@ function genRPKPrintHTML(bulan,tahun,kelompok){
   </div>`;
 }
 
-function previewRPK(){
-  const {bulan,tahun,kelompok}=rpkGetData();
+function genRPKPrintHTMLPerTanggal(bulan,tahun,kelompok,rentang){
+  const tglCetak=new Date().toLocaleDateString('id-ID',{day:'2-digit',month:'long',year:'numeric'});
+  const semua=[];
+  Object.keys(kelompok).forEach(k=>kelompok[k].forEach(j=>semua.push(j)));
+  const pasti=semua.filter(j=>(j.tipeTanggal||'pasti')!=='disesuaikan' && j.tanggal)
+    .sort((a,b)=>a.tanggal>b.tanggal?1:a.tanggal<b.tanggal?-1:(a.maksud||'').localeCompare(b.maksud||''));
+  const sesuai=semua.filter(j=>(j.tipeTanggal||'pasti')==='disesuaikan');
+  const petugasStr=j=>{
+    const utamaId=j.originalPegawaiUtamaId||j.pegawaiUtamaId;
+    const pengikutIds=j.originalPengikutIds||j.pengikutIds||[];
+    const utama=db.pegawai.find(p=>p.id===utamaId);
+    const pengikut=pengikutIds.map(id=>{const p=db.pegawai.find(x=>x.id===id);return p?p.namaPanggilan||p.nama.split(' ')[0]:'-';});
+    return [utama?utama.namaPanggilan||utama.nama.split(' ')[0]:'?',...pengikut].join(', ');
+  };
+  const td='padding:5px 8px;border:1px solid #b0b0b0;font-size:10.5px;color:#1c2127';
+  const barisItem=(j,no,ket)=>{
+    const lok=db.lokasi.find(l=>l.id===j.lokasiId);
+    const badge=ket?`<br><span style="display:inline-block;margin-top:2px;background:#fef3c7;color:#92400e;border-radius:8px;font-size:8px;font-weight:700;padding:1px 6px">${esc(ket)}</span>`:'';
+    return `<tr>
+      <td style="background:#f9f6ee;border:1px solid #b0b0b0;text-align:center;font-size:10px;color:#6b7280">${no}</td>
+      <td style="${td};font-weight:700">${esc(j.maksud||'(Tidak ada maksud)')}${badge}</td>
+      <td style="${td};color:#1a6b6b">${esc(petugasStr(j))}</td>
+      <td style="${td};font-weight:700">${esc(lok?lok.nama:'-')}</td>
+      <td style="${td}">${esc(lok?lok.desa:'-')}</td>
+    </tr>`;
+  };
+  const headerTgl=(teks)=>`<tr>
+      <td colspan="5" style="background:#e6dcbe;color:#5f4b23;font-weight:700;font-size:11px;padding:6px 8px;border:1px solid #969696;text-align:left">${teks}</td>
+    </tr>`;
+  let rows='';
+  let i=0;
+  while(i<pasti.length){
+    const tgl=pasti[i].tanggal;
+    const d=new Date(tgl+'T00:00:00');
+    const label=`${NAMA_HARI_ID[d.getDay()]}, ${d.getDate()} ${NAMA_BULAN_ID[d.getMonth()]} ${d.getFullYear()}`;
+    rows+=headerTgl(label);
+    let no=1;
+    while(i<pasti.length && pasti[i].tanggal===tgl){ rows+=barisItem(pasti[i],no++,''); i++; }
+  }
+  if(sesuai.length){
+    rows+=headerTgl('Tanggal Disesuaikan');
+    sesuai.forEach((j,idx)=>{ rows+=barisItem(j,idx+1,j.keteranganDisesuaikan||'Disesuaikan'); });
+  }
+  const th='padding:7px;font-size:10px;text-transform:uppercase;letter-spacing:.4px;border:1px solid #969696';
+  return `
+  <div style="font-family:'Inter',Arial,sans-serif;border:2px solid #1a6b6b">
+    <div style="background:#1a6b6b;color:#fff;padding:14px 18px;text-align:center">
+      <h2 style="margin:0;font-size:16px;font-weight:700;letter-spacing:.5px">RENCANA PELAKSANAAN KEGIATAN</h2>
+      <p style="margin:4px 0 0;font-size:11px;color:#d2fae1;font-weight:500">${(()=>{const f=t=>{const d=new Date(t+'T00:00:00');return d.getDate()+' '+NAMA_BULAN_ID[d.getMonth()]+' '+d.getFullYear();};if(rentang&&rentang.dari===rentang.sampai)return 'TANGGAL '+f(rentang.dari).toUpperCase();if(rentang)return 'TANGGAL '+f(rentang.dari).toUpperCase()+' S.D. '+f(rentang.sampai).toUpperCase();return 'BULAN '+NAMA_BULAN_ID[bulan-1].toUpperCase()+' '+tahun+' — PER TANGGAL';})()}</p>
+    </div>
+    <div style="display:flex;justify-content:space-between;padding:8px 2px;font-size:10px;color:#6b7280">
+      <div><strong>UPTD Puskesmas Baniona</strong></div>
+      <div>Dicetak: ${tglCetak}</div>
+    </div>
+    <table style="width:100%;border-collapse:collapse">
+      <thead>
+        <tr style="background:#1a6b6b;color:#fff">
+          <th style="${th};width:32px;text-align:center">No</th>
+          <th style="${th};width:28%;text-align:left">Kegiatan</th>
+          <th style="${th};width:24%;text-align:left">Nama Petugas</th>
+          <th style="${th};width:26%;text-align:left">Lokasi Kegiatan</th>
+          <th style="${th};width:18%;text-align:left">Desa/Kelurahan</th>
+        </tr>
+      </thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <div style="display:flex;justify-content:space-between;padding:8px 2px;font-size:9px;color:#9ca3af;margin-top:4px">
+      <div>UPTD Puskesmas Baniona</div>
+      <div>RPK Bulan ${NAMA_BULAN_ID[bulan-1]} ${tahun} (Per Tanggal)</div>
+    </div>
+  </div>`;
+}
+
+function rpkPilihTanggalCetak(){
+  const bulan=parseInt(document.getElementById('rpk-bulan').value);
+  const tahun=parseInt(document.getElementById('rpk-tahun').value);
+  const pad=n=>String(n).padStart(2,'0');
+  const akhir=new Date(tahun,bulan,0).getDate();
+  const awal=`${tahun}-${pad(bulan)}-01`, last=`${tahun}-${pad(bulan)}-${pad(akhir)}`;
+  const inp='padding:8px 10px;border:1.5px solid #cfe3e0;border-radius:8px;font-size:13px;width:100%;box-sizing:border-box;background:#fff;color:#1c2127;outline:none;font-family:inherit';
+  const lbl='display:block;font-size:11px;font-weight:700;color:#1a6b6b;text-transform:uppercase;letter-spacing:.4px;margin-bottom:5px';
+  showModal('Cetak RPK Per Tanggal',`
+    <div style="display:inline-block;background:#e6f4f1;color:#1a6b6b;border-radius:20px;font-size:12px;font-weight:700;padding:4px 12px;margin-bottom:14px">📅 ${NAMA_BULAN_ID[bulan-1]} ${tahun}</div>
+    <div style="display:flex;gap:10px;margin-bottom:12px">
+      <div style="flex:1;min-width:0"><label style="${lbl}">Dari</label>
+        <input type="date" id="rpk-cetak-dari" value="${awal}" min="${awal}" max="${last}" style="${inp}"></div>
+      <div style="flex:1;min-width:0"><label style="${lbl}">Sampai</label>
+        <input type="date" id="rpk-cetak-sampai" value="${last}" min="${awal}" max="${last}" style="${inp}"></div>
+    </div>
+    <div style="font-size:11px;line-height:1.5;color:#64748b;background:#f8fafc;border-left:3px solid #1a6b6b;border-radius:4px;padding:7px 10px;margin-bottom:16px">Satu tanggal saja: isi kedua kolom dengan tanggal yang sama. Jadwal "disesuaikan" ikut dicetak jika rentang satu bulan penuh.</div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn btn-outline btn-sm" onclick="closeModal()" style="border-color:#cbd5e1;color:#475569;padding:6px 14px">Batal</button>
+      <button class="btn btn-primary btn-sm" onclick="rpkCetakTanggalGo(${tahun},${bulan})" style="background:#1a6b6b;border-color:#1a6b6b;padding:6px 16px;font-weight:600">🖨 Cetak</button>
+    </div>`);
+  // Ukuran lebih kecil & latar putih (di-reset otomatis oleh closeModal)
+  document.getElementById('modal-box').style.maxWidth='400px';
+  document.getElementById('modal-body').style.background='#fff';
+}
+function rpkCetakTanggalGo(tahun,bulan){
+  const dari=document.getElementById('rpk-cetak-dari').value;
+  const sampai=document.getElementById('rpk-cetak-sampai').value;
+  if(!dari||!sampai){showToast('Isi tanggal dari dan sampai','error');return;}
+  if(dari>sampai){showToast('Tanggal "dari" tidak boleh lebih besar dari "sampai"','error');return;}
+  closeModal();
+  previewRPK('tanggal',{dari,sampai});
+}
+
+function previewRPK(mode,rentang){
+  const {bulan,tahun,kelompok:kelompokAsli}=rpkGetData();
+  let kelompok=kelompokAsli;
+  if(mode==='tanggal' && rentang){
+    const pad=n=>String(n).padStart(2,'0');
+    const penuh=rentang.dari===`${tahun}-${pad(bulan)}-01` && rentang.sampai===`${tahun}-${pad(bulan)}-${pad(new Date(tahun,bulan,0).getDate())}`;
+    kelompok={};
+    Object.keys(kelompokAsli).forEach(k=>{
+      const arr=kelompokAsli[k].filter(j=>{
+        if((j.tipeTanggal||'pasti')==='disesuaikan') return penuh;
+        return j.tanggal>=rentang.dari && j.tanggal<=rentang.sampai;
+      });
+      if(arr.length) kelompok[k]=arr;
+    });
+  }
   const keys=Object.keys(kelompok);
   if(!keys.length){showToast('Tidak ada data untuk dicetak','error');return;}
-  const html=genRPKPrintHTML(bulan,tahun,kelompok);
+  const html=(mode==='tanggal')?genRPKPrintHTMLPerTanggal(bulan,tahun,kelompok,rentang):genRPKPrintHTML(bulan,tahun,kelompok);
   const w=window.open('','_blank','width=1100,height=860');
   if(!w){ showToast('Popup diblokir. Izinkan pop-up untuk browser ini.','error'); return; }
   w.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8">
-    <title>RPK ${NAMA_BULAN_ID[bulan-1]} ${tahun} – UPTD Puskesmas Baniona</title>
+    <title>RPK ${mode==='tanggal'?'Per Tanggal ':''}${NAMA_BULAN_ID[bulan-1]} ${tahun} – UPTD Puskesmas Baniona</title>
     <style>
       @page { size: 215mm 330mm; margin: 10mm 15mm 20mm 20mm; }
       *{box-sizing:border-box;margin:0;padding:0;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;color-adjust:exact!important}
@@ -11622,11 +11746,11 @@ function dbkCetak(){
   d.rows.forEach(function(r,i){
     var p=_dbkPeg(r.pegawaiId);
     var jml=(Number(r.vol)||0)*(Number(r.unit)||0);
-    rowsHtml+='<tr>';
+    rowsHtml+=(i>=d.rows.length-1?'<tr class="lk">':'<tr>');
     rowsHtml+='<td class="c">'+(i+1)+'</td>';
     rowsHtml+='<td class="nm"><div class="a">'+_dbkEsc(p?p.nama:'')+'</div><div class="b">'+_dbkEsc(p?(p.nip||''):'')+'</div></td>';
     rowsHtml+='<td class="c">'+_dbkEsc(p?(p.pangkat||'-'):'')+'</td>';
-    rowsHtml+='<td class="c">'+_dbkEsc(p?(p.jabatan||''):'')+'</td>';
+    rowsHtml+='<td class="c jb">'+_dbkEsc(p?(p.jabatan||''):'')+'</td>';
     rowsHtml+='<td class="nm"><div class="a c">'+_dbkEsc(r.tempat)+'</div><div class="b c">'+_dbkEsc(tglFmt(r.tanggal))+'</div></td>';
     rowsHtml+='<td class="c">'+(Number(r.vol)||0)+'</td>';
     rowsHtml+='<td class="r">'+_dbkRp(r.unit)+'</td>';
@@ -11635,32 +11759,35 @@ function dbkCetak(){
     rowsHtml+='</tr>';
   });
 
-  var css='@page{size:215mm 330mm;margin:12mm 12mm 14mm}'
+  var css='@page{size:215mm 330mm;margin:12mm 12mm 11mm}'
     +'*{box-sizing:border-box}'
     +'body{font-family:Arial,Helvetica,sans-serif;font-size:9.5pt;color:#000;margin:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}'
     +'.jd{text-align:center;font-weight:bold;font-size:11pt;line-height:1.55;margin-bottom:12px;padding-bottom:8px;border-bottom:2.5px double #000}'
     +'.jd .sub{font-size:10pt}'
     +'table.t{width:100%;border-collapse:collapse;table-layout:fixed}'
-    +'table.t th,table.t td{border:1px solid #000;padding:4px 6px;vertical-align:middle;word-wrap:break-word}'
+    +'table.t th,table.t td{border:1px solid #000;padding:3px 6px;vertical-align:middle;word-wrap:break-word}'
     +'table.t th{text-align:center;font-weight:bold;font-size:9pt;background:#e5e7eb;padding:6px 4px}'
     +'table.t thead{display:table-header-group}'
     +'table.t tr{page-break-inside:avoid}'
-    +'table.t tbody tr{height:34px}'
+    +'table.t tbody tr{height:30px}'
+    +'table.t td.jb{padding-left:3px;padding-right:3px}'
+    +'table.t{break-after:avoid;page-break-after:avoid}'
+    +'table.t tr.lk{break-after:avoid;page-break-after:avoid}'
     +'td.c{text-align:center}td.r{text-align:right;white-space:nowrap}'
     +'td.nm .a{padding:2px 0 3px;border-bottom:1px solid #000;font-weight:bold}td.nm .b{padding:3px 0 1px;font-size:9pt}'
     +'td.tp .a{padding:2px 0 3px;border-bottom:1px solid #000;text-align:center}td.tp .b{padding:3px 0 1px;text-align:center;font-size:9pt}'
     +'tr.tot td{font-weight:bold;background:#f3f4f6;height:30px;font-size:10pt}'
-    +'.ft{margin-top:16px;page-break-inside:avoid}'
-    +'.tb{border:1px solid #000;padding:6px 10px;margin-bottom:16px;font-size:10pt}'
+    +'.ft{margin-top:10px;page-break-inside:avoid}'
+    +'.tb{border:1px solid #000;padding:5px 10px;margin-bottom:10px;font-size:10pt}'
     +'.ttd{width:100%;border-collapse:collapse}.ttd td{width:50%;text-align:center;vertical-align:top;font-size:10pt;line-height:1.5}'
-    +'.sp{height:70px}.nmttd{font-weight:bold;text-decoration:underline}';
+    +'.sp{height:50px}.nmttd{font-weight:bold;text-decoration:underline}';
 
   var html='<!DOCTYPE html><html><head><meta charset="utf-8"><title>Daftar Bayar '+_dbkEsc(judul)+'</title><style>'+css+'</style></head><body>';
   html+='<div class="jd">DAFTAR BAYAR TRANSPORT PETUGAS<br><span class="sub">KEGIATAN '+_dbkEsc(judul)+'<br>BULAN '+NAMA_BULAN_ID[_dbkState.bulan-1].toUpperCase()+' '+_dbkState.tahun+'<br>PUSKESMAS BANIONA</span></div>';
-  html+='<table class="t"><colgroup><col style="width:4.5%"><col style="width:22%"><col style="width:13%"><col style="width:10%"><col style="width:17%"><col style="width:5.5%"><col style="width:9%"><col style="width:10%"><col style="width:9%"></colgroup>';
+  html+='<table class="t"><colgroup><col style="width:4.5%"><col style="width:21%"><col style="width:12%"><col style="width:13%"><col style="width:16%"><col style="width:5.5%"><col style="width:9%"><col style="width:10%"><col style="width:9%"></colgroup>';
   html+='<thead><tr><th>NO</th><th>Nama / NIP</th><th>Pangkat / Gol</th><th>Jabatan</th><th>Tempat dan Tanggal Perjalanan</th><th>Vol (x)</th><th>Unit Cost</th><th>Jumlah Terima</th><th>Tanda Tangan</th></tr></thead><tbody>';
   html+=rowsHtml.replace(/<td class="nm"><div class="a c">/g,'<td class="tp"><div class="a">').replace(/<div class="b c">/g,'<div class="b">');
-  html+='<tr class="tot"><td colspan="7" class="r" style="text-align:center">TOTAL</td><td class="r">'+_dbkRp(total)+'</td><td></td></tr>';
+  html+='<tr class="tot lk"><td colspan="7" class="r" style="text-align:center">TOTAL</td><td class="r">'+_dbkRp(total)+'</td><td></td></tr>';
   html+='</tbody></table>';
   html+='<div class="ft"><div class="tb"><b>Terbilang :</b> <i><b>'+_dbkEsc(_dbkTerbilangRupiah(total))+'</b></i></div>';
   html+='<table class="ttd"><tr><td>Mengetahui<br>Kepala Puskesmas Baniona<div class="sp"></div><span class="nmttd">'+_dbkEsc(ttd.kepNama)+'</span><br>NIP. '+_dbkEsc(ttd.kepNip)+'</td>';
