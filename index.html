@@ -117,11 +117,16 @@ var NET={locked:false,grace:false,fail:0,ov:null};
 window.__netLocked=false;
 function ping(){
   return new Promise(function(res){
-    var done=false, c=window.AbortController?new AbortController():null;
-    function fin(v){ if(done) return; done=true; clearTimeout(t); res(v); }
-    var t=setTimeout(function(){ try{ if(c) c.abort(); }catch(e){} fin(false); },6000);
-    fetch('/manifest.json?_='+Date.now(),{method:'HEAD',cache:'no-store',signal:c?c.signal:undefined})
-      .then(function(){ fin(true); },function(){ fin(false); });
+    var done=false, ctrls=[], pending=2;
+    function fin(v){ if(done) return; done=true; clearTimeout(t); ctrls.forEach(function(c){ try{ c.abort(); }catch(e){} }); res(v); }
+    var t=setTimeout(function(){ fin(false); },12000);
+    function coba(url,opt){
+      var c=window.AbortController?new AbortController():null; if(c){ ctrls.push(c); opt.signal=c.signal; }
+      fetch(url,opt).then(function(){ fin(true); },function(){ if(--pending<=0) fin(false); });
+    }
+    // dua alamat berbeda: cukup satu yang menjawab supaya dianggap tersambung
+    coba('/manifest.json?_='+Date.now(),{method:'HEAD',cache:'no-store'});
+    coba('https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js?_='+Date.now(),{method:'HEAD',mode:'no-cors',cache:'no-store'});
   });
 }
 function buildOverlay(){
@@ -194,9 +199,14 @@ function check(){
       NET.fail=0;
       if(NET.locked && !backShown){ backShown=true; onBack(); }
     } else if(!NET.locked && !NET.grace){
-      NET.grace=true; // jeda singkat: gangguan sesaat tidak langsung mengunci
+      NET.grace=true; // jeda singkat: gangguan sesaat tidak langsung mengunci (3x gagal berturut-turut)
       setTimeout(function(){
-        ping().then(function(ok2){ NET.grace=false; if(!ok2){ backShown=false; lock(); } });
+        ping().then(function(ok2){
+          if(ok2){ NET.grace=false; return; }
+          setTimeout(function(){
+            ping().then(function(ok3){ NET.grace=false; if(!ok3){ backShown=false; lock(); } });
+          },4000);
+        });
       },4000);
     } else if(NET.locked && backShown){
       backShown=false; setMsg('Jaringan terputus lagi. Aplikasi tetap dikunci.'); setAct('');
@@ -8549,18 +8559,34 @@ const BD_TARIF=[75000,150000,175000];
 function _bdNorm(t){ return String(t||'').toLowerCase().replace(/\buptd\b/g,' ').replace(/\b(puskesmas|pustu|polindes|poskesdes)\b/g,' ').replace(/\s+/g,' ').trim(); }
 function _bdPosDesa(t){ return /\b(pustu|polindes|poskesdes)\b/i.test(String(t||'')); }
 function bdIsiOtomatis(jadwalBulan){
-  if(currentUser&&currentUser.role==='manajemen') return 0;
   const lokById={}; (db.lokasi||[]).forEach(l=>{ lokById[l.id]=l; });
   const idLok={}, idDesa={}, idsBulan=new Set(jadwalBulan.map(j=>j.id));
   const inc=(m,k,v)=>{ (m[k]=m[k]||{}); m[k][v]=(m[k][v]||0)+1; };
   const modus=(m,k)=>{ const o=m[k]; if(!o) return null; let best=null,n=0; Object.keys(o).forEach(v=>{ if(o[v]>n){ n=o[v]; best=Number(v); } }); return best; };
+  // tempat berangkat pegawai pada jadwal lama: pakai snapshot jadwal/ST bila ada, kalau tidak data pegawai sekarang
+  const tmpPeg=(j,id)=>{
+    const snaps=[].concat(j.snapshotPegawai||[], ...((db.suratTugas||[]).filter(s=>s.jadwalId===j.id).map(s=>s.snapshotPegawai||[])));
+    const sn=snaps.find(x=>x&&x.id===id), p=(db.pegawai||[]).find(x=>x.id===id);
+    return (sn&&sn.tempatBerangkat)||(p&&p.tempatBerangkat)||'UPTD Puskesmas Baniona';
+  };
   (db.jadwal||[]).forEach(j=>{
-    if(idsBulan.has(j.id)||!j.biayaPerTempat) return;
+    if(idsBulan.has(j.id)) return;
     const lok=lokById[j.lokasiId], desa=lok?String(lok.desa||'').toLowerCase().trim():'';
-    Object.keys(j.biayaPerTempat).forEach(t=>{
+    const dilihat={};
+    // 1) biaya per tempat yang tersimpan
+    Object.keys(j.biayaPerTempat||{}).forEach(t=>{
       const v=Number(j.biayaPerTempat[t]); if(BD_TARIF.indexOf(v)<0) return;
-      inc(idLok,j.lokasiId+'|'+t,v); if(desa) inc(idDesa,desa+'|'+t,v);
+      const nt=_bdNorm(t); dilihat[nt]=1;
+      inc(idLok,j.lokasiId+'|'+nt,v); if(desa) inc(idDesa,desa+'|'+nt,v);
     });
+    // 2) biaya tunggal jadwal (biayaTransport) untuk tempat berangkat yang belum punya biaya per tempat
+    const bt=Number(j.biayaTransport)||0;
+    if(BD_TARIF.indexOf(bt)>=0){
+      [j.pegawaiUtamaId].concat(j.pengikutIds||[]).filter(Boolean).forEach(id=>{
+        const nt=_bdNorm(tmpPeg(j,id)); if(dilihat[nt]) return; dilihat[nt]=1;
+        inc(idLok,j.lokasiId+'|'+nt,bt); if(desa) inc(idDesa,desa+'|'+nt,bt);
+      });
+    }
   });
   let diisi=0, kosong=0;
   jadwalBulan.forEach(j=>{
@@ -8569,11 +8595,11 @@ function bdIsiOtomatis(jadwalBulan){
     const lok=lokById[j.lokasiId], desa=lok?String(lok.desa||'').toLowerCase().trim():'';
     Object.keys(grup).forEach(t=>{
       if(!j.biayaPerTempat) j.biayaPerTempat={};
-      if(j.biayaPerTempat[t]!==undefined || (j.biayaTransport||0)>0) return;
+      if((j.biayaPerTempat[t]!==undefined&&Number(j.biayaPerTempat[t])!==0) || (j.biayaTransport||0)>0) return;
       let v=null;
       if(_bdPosDesa(t) && desa && _bdNorm(t)===desa) v=75000;
-      if(v==null) v=modus(idLok,j.lokasiId+'|'+t);
-      if(v==null && desa) v=modus(idDesa,desa+'|'+t);
+      if(v==null) v=modus(idLok,j.lokasiId+'|'+_bdNorm(t));
+      if(v==null && desa) v=modus(idDesa,desa+'|'+_bdNorm(t));
       if(v==null){ kosong++; return; }
       j.biayaPerTempat[t]=v;
       if(!j.biayaAuto) j.biayaAuto={};
