@@ -153,20 +153,38 @@ function unlockOpen(){
   if(NET.ov&&NET.ov.parentNode) NET.ov.parentNode.removeChild(NET.ov);
   try{ document.body.inert=false; }catch(e){}
 }
-function onBack(){
-  if(!window._cloudDirty){
-    setMsg('Tersambung kembali. Memuat data terbaru dari Cloud…'); setAct('');
-    setTimeout(function(){ location.reload(); },600);
-    return;
+function syncFromCloud(){
+  setMsg('Tersambung kembali. Menarik data terbaru dari Cloud…'); setAct('');
+  var done=false;
+  function gagal(){
+    if(done) return; done=true; backShown=false;
+    setMsg('Gagal menarik data dari Cloud. Aplikasi tetap dikunci dan akan mencoba lagi.'); setAct('');
   }
-  setMsg('Tersambung kembali. Ada perubahan terakhir yang belum masuk Cloud. Pilih: unggah perubahan itu ke Cloud (menimpa data Cloud), atau muat ulang dari Cloud (perubahan terakhir itu hilang).');
-  setAct(btn('net-up','Unggah ke Cloud','#16a34a')+btn('net-re','Muat ulang dari Cloud','#475569'));
+  try{
+    window.__loadDBPromise=null; window.__loadDBFailed=false;
+    loadDB();
+  }catch(e){ console.error(e); return location.reload(); }
+  var p=window.__loadDBPromise;
+  if(!p) return location.reload();
+  var to=setTimeout(gagal,30000);
+  p.then(function(){
+    clearTimeout(to);
+    if(done) return;
+    if(window.__loadDBFailed) return gagal();
+    done=true; unlockOpen();
+    try{ showToast('✅ Tersambung kembali. Data terbaru dari Cloud sudah dimuat.','success'); }catch(e){}
+  },gagal);
+}
+function onBack(){
+  if(!window._cloudDirty){ syncFromCloud(); return; }
+  setMsg('Tersambung kembali. Ada perubahan terakhir yang belum masuk Cloud. Pilih: unggah perubahan itu ke Cloud (menimpa data Cloud), atau tarik data dari Cloud (perubahan terakhir itu hilang).');
+  setAct(btn('net-up','Unggah ke Cloud','#16a34a')+btn('net-re','Tarik data dari Cloud','#475569'));
   document.getElementById('net-up').onclick=function(){
     unlockOpen();
     try{ _lastSavedSnapshot=null; saveDB(); }catch(e){ console.error(e); }
   };
   document.getElementById('net-re').onclick=function(){
-    window._cloudDirty=false; location.reload();
+    window._cloudDirty=false; syncFromCloud();
   };
 }
 var backShown=false;
@@ -1272,6 +1290,7 @@ Promise.all([window.__LS_READY,loaded]).then(boot);
       <div id="panel-jenis-kegiatan" class="panel"></div>
       <div id="panel-rpk"           class="panel"></div>
       <div id="panel-biaya-dinas"    class="panel"></div>
+      <div id="panel-rekap-perjadin" class="panel"></div>
       <div id="panel-matrix"        class="panel"></div>
       <div id="panel-pengelola-program" class="panel"></div>
       <div id="panel-daftar-bayar-keg" class="panel"></div>
@@ -1495,7 +1514,7 @@ function _applyMigrasi(parsed){
 function loadDB(){
   // Coba load dari Firestore dulu (sumber utama realtime)
   if(window._FB_DOC){
-    window._FB_DOC.get().then(docSnap=>{
+    window.__loadDBPromise=window._FB_DOC.get().then(docSnap=>{
       if(docSnap.exists){
         try{
           const parsed=JSON.parse(docSnap.data().data);
@@ -1525,7 +1544,7 @@ function loadDB(){
         console.log('[Firebase] Dokumen belum ada di Firestore — pakai localStorage saja, tidak upload otomatis.'); window._fbLoaded=true;
       }
     }).catch(err=>{
-      console.warn('[Firebase] Gagal ambil dari Firestore, pakai localStorage:', err); window._fbLoaded=true;
+      console.warn('[Firebase] Gagal ambil dari Firestore, pakai localStorage:', err); window._fbLoaded=true; window.__loadDBFailed=true;
     });
   }
 
@@ -2280,6 +2299,7 @@ function buildSidebar(){
     h+=ni('jenis-kegiatan','🗂️','Jenis Kegiatan');
     h+=ni('rpk','📋','Rencana Pelaksanaan Kegiatan');
     h+=ni('biaya-dinas','💵','Biaya Perjalanan Dinas');
+    h+=ni('rekap-perjadin','📑','Rekap Perjadin BOK');
     h+=ni('matrix','📐','Matrix Kegiatan');
     h+=ni('pengelola-program','🧑‍💼','Pengelola Program');
     h+=ni('daftar-bayar-keg','💰','Daftar Bayar Kegiatan');
@@ -2390,7 +2410,7 @@ const navHistory={
         'impor':'Impor','buat-st':'Buat ST',riwayat:'Riwayat',
         'semua-st':'Semua ST',jadwal:'Jadwal','kalender-peg':'Kalender',
         'tambah-jadwal':'Tambah Jadwal','jenis-kegiatan':'Jenis Kegiatan',rpk:'RPK',
-        'biaya-dinas':'Biaya Dinas',matrix:'Matrix',
+        'biaya-dinas':'Biaya Dinas','rekap-perjadin':'Rekap Perjadin',matrix:'Matrix',
         'pengaturan-mgmt':'Pengaturan','presensi':'Presensi','presensi-peg':'Presensi',
         'jadwal-piket':'Piket','pengaturan-admin':'Pengaturan',
         'cetak-st-peg':'Cetak ST','surat-pemberitahuan':'Surat Pemberitahuan','buat-lpd':'Buat LPD','pengelola-program':'Pengelola Program','daftar-bayar-keg':'Daftar Bayar Kegiatan'
@@ -2437,11 +2457,11 @@ function navigateTo(panel){
   document.querySelectorAll('.panel').forEach(p=>p.classList.remove('active'));
   const p=document.getElementById('panel-'+panel);
   if(p)p.classList.add('active');
-  const titles={dashboard:'Dashboard',pegawai:'Data Pegawai',lokasi:'Lokasi Kegiatan','impor':'Impor Data Excel','buat-st':'Buat Surat Tugas',riwayat:'Riwayat Surat Tugas','semua-st':'Semua Surat Tugas',jadwal:'Jadwal Kegiatan','kalender-peg':'Kalender Kegiatan Saya','tambah-jadwal':'Tambah Jadwal Kegiatan','jenis-kegiatan':'Jenis Kegiatan',rpk:'Rencana Pelaksanaan Kegiatan','biaya-dinas':'Biaya Perjalanan Dinas',matrix:'Matrix Kegiatan','pengaturan-mgmt':'Pengaturan Manajemen',presensi:'Rekap Presensi Pegawai','unduh-rekap':'Unduh Rekap Presensi','presensi-peg':'Presensi Saya','jadwal-piket':'Jadwal Piket Pegawai','pengaturan-admin':'Pengaturan','cetak-st-peg':'Cetak Surat Tugas','surat-pemberitahuan':'Surat Pemberitahuan UKM','buat-lpd':'Buat Laporan Kegiatan (LPD)','pengelola-program':'Pengelola Program','daftar-bayar-keg':'Daftar Bayar Kegiatan'};
+  const titles={dashboard:'Dashboard',pegawai:'Data Pegawai',lokasi:'Lokasi Kegiatan','impor':'Impor Data Excel','buat-st':'Buat Surat Tugas',riwayat:'Riwayat Surat Tugas','semua-st':'Semua Surat Tugas',jadwal:'Jadwal Kegiatan','kalender-peg':'Kalender Kegiatan Saya','tambah-jadwal':'Tambah Jadwal Kegiatan','jenis-kegiatan':'Jenis Kegiatan',rpk:'Rencana Pelaksanaan Kegiatan','biaya-dinas':'Biaya Perjalanan Dinas','rekap-perjadin':'Rekap Perjalanan Dinas BOK',matrix:'Matrix Kegiatan','pengaturan-mgmt':'Pengaturan Manajemen',presensi:'Rekap Presensi Pegawai','unduh-rekap':'Unduh Rekap Presensi','presensi-peg':'Presensi Saya','jadwal-piket':'Jadwal Piket Pegawai','pengaturan-admin':'Pengaturan','cetak-st-peg':'Cetak Surat Tugas','surat-pemberitahuan':'Surat Pemberitahuan UKM','buat-lpd':'Buat Laporan Kegiatan (LPD)','pengelola-program':'Pengelola Program','daftar-bayar-keg':'Daftar Bayar Kegiatan'};
   document.getElementById('topbar-title').textContent=titles[panel]||panel;
   document.getElementById('topbar-sub').textContent='UPTD Puskesmas Baniona';
   document.getElementById('topbar-actions').innerHTML='';
-  const rend={dashboard:renderDashboard,pegawai:renderPegawai,lokasi:renderLokasi,impor:renderImpor,'buat-st':renderBuatST,riwayat:renderRiwayat,'semua-st':renderSemuaST,jadwal:renderJadwal,'kalender-peg':renderKalenderPegawai,'tambah-jadwal':renderTambahJadwal,'jenis-kegiatan':renderJenisKegiatan,rpk:renderRPK,'biaya-dinas':renderBiayaDinas,matrix:renderMatrix,'pengaturan-mgmt':renderPengaturanMgmt,'presensi-peg':renderPresensiPegawai,'unduh-rekap':renderUnduhRekap,'jadwal-piket':renderJadwalPiket,'pengaturan-admin':renderPengaturanAdmin,'cetak-st-peg':renderCetakSTPeg,'surat-pemberitahuan':renderSuratPemberitahuan,'buat-lpd':renderBuatLPD,'pengelola-program':renderPengelolaProgram,'daftar-bayar-keg':renderDaftarBayarKeg};
+  const rend={dashboard:renderDashboard,pegawai:renderPegawai,lokasi:renderLokasi,impor:renderImpor,'buat-st':renderBuatST,riwayat:renderRiwayat,'semua-st':renderSemuaST,jadwal:renderJadwal,'kalender-peg':renderKalenderPegawai,'tambah-jadwal':renderTambahJadwal,'jenis-kegiatan':renderJenisKegiatan,rpk:renderRPK,'biaya-dinas':renderBiayaDinas,'rekap-perjadin':renderRekapPerjadin,matrix:renderMatrix,'pengaturan-mgmt':renderPengaturanMgmt,'presensi-peg':renderPresensiPegawai,'unduh-rekap':renderUnduhRekap,'jadwal-piket':renderJadwalPiket,'pengaturan-admin':renderPengaturanAdmin,'cetak-st-peg':renderCetakSTPeg,'surat-pemberitahuan':renderSuratPemberitahuan,'buat-lpd':renderBuatLPD,'pengelola-program':renderPengelolaProgram,'daftar-bayar-keg':renderDaftarBayarKeg};
   // Setiap kali masuk ke panel "Semua Surat Tugas" / "Daftar Bayar" lewat menu,
   // filter bulan-tahunnya otomatis disamakan dengan periode yang terakhir aktif
   // di RPK/Jadwal/Matrix, supaya tidak perlu pilih ulang bulan setiap pindah panel.
@@ -2491,11 +2511,11 @@ function navigateBack(){
     document.querySelectorAll('.panel').forEach(p=>p.classList.remove('active'));
     const p=document.getElementById('panel-'+prev);
     if(p)p.classList.add('active');
-    const titles={dashboard:'Dashboard',pegawai:'Data Pegawai',lokasi:'Lokasi Kegiatan','impor':'Impor Data Excel','buat-st':'Buat Surat Tugas',riwayat:'Riwayat Surat Tugas','semua-st':'Semua Surat Tugas',jadwal:'Jadwal Kegiatan','kalender-peg':'Kalender Kegiatan Saya','tambah-jadwal':'Tambah Jadwal Kegiatan','jenis-kegiatan':'Jenis Kegiatan',rpk:'Rencana Pelaksanaan Kegiatan','biaya-dinas':'Biaya Perjalanan Dinas',matrix:'Matrix Kegiatan','pengaturan-mgmt':'Pengaturan Manajemen',presensi:'Rekap Presensi Pegawai','unduh-rekap':'Unduh Rekap Presensi','presensi-peg':'Presensi Saya','jadwal-piket':'Jadwal Piket Pegawai','pengaturan-admin':'Pengaturan','cetak-st-peg':'Cetak Surat Tugas','surat-pemberitahuan':'Surat Pemberitahuan UKM','buat-lpd':'Buat Laporan Kegiatan (LPD)','pengelola-program':'Pengelola Program','daftar-bayar-keg':'Daftar Bayar Kegiatan'};
+    const titles={dashboard:'Dashboard',pegawai:'Data Pegawai',lokasi:'Lokasi Kegiatan','impor':'Impor Data Excel','buat-st':'Buat Surat Tugas',riwayat:'Riwayat Surat Tugas','semua-st':'Semua Surat Tugas',jadwal:'Jadwal Kegiatan','kalender-peg':'Kalender Kegiatan Saya','tambah-jadwal':'Tambah Jadwal Kegiatan','jenis-kegiatan':'Jenis Kegiatan',rpk:'Rencana Pelaksanaan Kegiatan','biaya-dinas':'Biaya Perjalanan Dinas','rekap-perjadin':'Rekap Perjalanan Dinas BOK',matrix:'Matrix Kegiatan','pengaturan-mgmt':'Pengaturan Manajemen',presensi:'Rekap Presensi Pegawai','unduh-rekap':'Unduh Rekap Presensi','presensi-peg':'Presensi Saya','jadwal-piket':'Jadwal Piket Pegawai','pengaturan-admin':'Pengaturan','cetak-st-peg':'Cetak Surat Tugas','surat-pemberitahuan':'Surat Pemberitahuan UKM','buat-lpd':'Buat Laporan Kegiatan (LPD)','pengelola-program':'Pengelola Program','daftar-bayar-keg':'Daftar Bayar Kegiatan'};
     document.getElementById('topbar-title').textContent=titles[prev]||prev;
     document.getElementById('topbar-sub').textContent='UPTD Puskesmas Baniona';
     document.getElementById('topbar-actions').innerHTML='';
-    const rend={dashboard:renderDashboard,pegawai:renderPegawai,lokasi:renderLokasi,impor:renderImpor,'buat-st':renderBuatST,riwayat:renderRiwayat,'semua-st':renderSemuaST,jadwal:renderJadwal,'kalender-peg':renderKalenderPegawai,'tambah-jadwal':renderTambahJadwal,'jenis-kegiatan':renderJenisKegiatan,rpk:renderRPK,'biaya-dinas':renderBiayaDinas,matrix:renderMatrix,'pengaturan-mgmt':renderPengaturanMgmt,'presensi-peg':renderPresensiPegawai,'unduh-rekap':renderUnduhRekap,'jadwal-piket':renderJadwalPiket,'pengaturan-admin':renderPengaturanAdmin,'cetak-st-peg':renderCetakSTPeg,'surat-pemberitahuan':renderSuratPemberitahuan,'buat-lpd':renderBuatLPD,'pengelola-program':renderPengelolaProgram,'daftar-bayar-keg':renderDaftarBayarKeg};
+    const rend={dashboard:renderDashboard,pegawai:renderPegawai,lokasi:renderLokasi,impor:renderImpor,'buat-st':renderBuatST,riwayat:renderRiwayat,'semua-st':renderSemuaST,jadwal:renderJadwal,'kalender-peg':renderKalenderPegawai,'tambah-jadwal':renderTambahJadwal,'jenis-kegiatan':renderJenisKegiatan,rpk:renderRPK,'biaya-dinas':renderBiayaDinas,'rekap-perjadin':renderRekapPerjadin,matrix:renderMatrix,'pengaturan-mgmt':renderPengaturanMgmt,'presensi-peg':renderPresensiPegawai,'unduh-rekap':renderUnduhRekap,'jadwal-piket':renderJadwalPiket,'pengaturan-admin':renderPengaturanAdmin,'cetak-st-peg':renderCetakSTPeg,'surat-pemberitahuan':renderSuratPemberitahuan,'buat-lpd':renderBuatLPD,'pengelola-program':renderPengelolaProgram,'daftar-bayar-keg':renderDaftarBayarKeg};
     if(rend[prev])rend[prev]();
   }
 }
@@ -8424,6 +8444,7 @@ function bdSimpanBiayaTempat(jadwalId, tempatEnc, nilai){
   if(!j) return;
   if(!j.biayaPerTempat) j.biayaPerTempat={};
   j.biayaPerTempat[tempat]=biaya;
+  if(j.biayaAuto) delete j.biayaAuto[tempat];
   saveDB();
 
   // Update sel total baris ini langsung (tanpa rebuild tabel)
@@ -8523,6 +8544,47 @@ function bdRefreshRingkasan(){
     ${over?`<div style="margin-top:12px;padding:10px 14px;background:#fde8e8;border:1px solid #c0392b;border-radius:7px;color:#c0392b;font-weight:700;font-size:13px">⚠️ MELEBIHI PAGU! Selisih ${fmtRp(Math.abs(sisa))}</div>`:''}`;
 }
 
+// ── Isi otomatis biaya dari pola (hanya yang belum terisi; ditandai kuning, tetap bisa diedit) ──
+const BD_TARIF=[75000,150000,175000];
+function _bdNorm(t){ return String(t||'').toLowerCase().replace(/\buptd\b/g,' ').replace(/\b(puskesmas|pustu|polindes|poskesdes)\b/g,' ').replace(/\s+/g,' ').trim(); }
+function _bdPosDesa(t){ return /\b(pustu|polindes|poskesdes)\b/i.test(String(t||'')); }
+function bdIsiOtomatis(jadwalBulan){
+  if(currentUser&&currentUser.role==='manajemen') return 0;
+  const lokById={}; (db.lokasi||[]).forEach(l=>{ lokById[l.id]=l; });
+  const idLok={}, idDesa={}, idsBulan=new Set(jadwalBulan.map(j=>j.id));
+  const inc=(m,k,v)=>{ (m[k]=m[k]||{}); m[k][v]=(m[k][v]||0)+1; };
+  const modus=(m,k)=>{ const o=m[k]; if(!o) return null; let best=null,n=0; Object.keys(o).forEach(v=>{ if(o[v]>n){ n=o[v]; best=Number(v); } }); return best; };
+  (db.jadwal||[]).forEach(j=>{
+    if(idsBulan.has(j.id)||!j.biayaPerTempat) return;
+    const lok=lokById[j.lokasiId], desa=lok?String(lok.desa||'').toLowerCase().trim():'';
+    Object.keys(j.biayaPerTempat).forEach(t=>{
+      const v=Number(j.biayaPerTempat[t]); if(BD_TARIF.indexOf(v)<0) return;
+      inc(idLok,j.lokasiId+'|'+t,v); if(desa) inc(idDesa,desa+'|'+t,v);
+    });
+  });
+  let diisi=0, kosong=0;
+  jadwalBulan.forEach(j=>{
+    const ids=[j.pegawaiUtamaId].concat(j.pengikutIds||[]).filter(Boolean);
+    const grup=groupPegawaiByTempat(ids);
+    const lok=lokById[j.lokasiId], desa=lok?String(lok.desa||'').toLowerCase().trim():'';
+    Object.keys(grup).forEach(t=>{
+      if(!j.biayaPerTempat) j.biayaPerTempat={};
+      if(j.biayaPerTempat[t]!==undefined || (j.biayaTransport||0)>0) return;
+      let v=null;
+      if(_bdPosDesa(t) && desa && _bdNorm(t)===desa) v=75000;
+      if(v==null) v=modus(idLok,j.lokasiId+'|'+t);
+      if(v==null && desa) v=modus(idDesa,desa+'|'+t);
+      if(v==null){ kosong++; return; }
+      j.biayaPerTempat[t]=v;
+      if(!j.biayaAuto) j.biayaAuto={};
+      j.biayaAuto[t]=true; diisi++;
+    });
+  });
+  if(diisi){ try{ saveDB(); }catch(e){} }
+  window._bdAutoInfo={diisi:diisi,kosong:kosong};
+  return diisi;
+}
+
 function bdRefresh(){
   const wrap=document.getElementById('bd-preview-wrap'); if(!wrap) return;
   const {bulan,tahun}=bdGetBulanTahun();
@@ -8539,7 +8601,9 @@ function bdRefresh(){
     return;
   }
 
-  // Kelompokkan per kegiatan (maksud)
+  bdIsiOtomatis(jadwalBulan);
+  const _ai=window._bdAutoInfo||{diisi:0,kosong:0};
+  const notaAuto=(_ai.diisi||_ai.kosong)?('<div style="margin-bottom:12px;padding:10px 14px;background:#fefce8;border:1px solid #fde047;border-radius:8px;font-size:12px;color:#713f12">⚡ <b>'+_ai.diisi+'</b> biaya diisi otomatis dari pola biaya sebelumnya (kolom <span style="background:#fef08a;padding:0 6px;border-radius:4px">kuning</span>). Periksa dan ubah bila perlu. Warna kuning hilang setelah Anda mengubahnya.'+(_ai.kosong?' <b>'+_ai.kosong+'</b> biaya belum ada polanya, isi manual.':'')+'</div>'):'';
   const kelompok={};
   jadwalBulan.forEach(j=>{
     const k=j.maksud||'(Tanpa Kegiatan)';
@@ -8589,8 +8653,8 @@ function bdRefresh(){
           <td style="padding:9px 12px;font-size:12px;text-align:center;font-weight:600">${peserta} orang</td>
           <td style="padding:9px 12px;vertical-align:middle">
             <input type="number" min="0" step="1000" value="${biayaSatuan}"
-              onchange="bdSimpanBiayaTempat(${j.id},'${tempatEnc}',this.value)"
-              style="width:100px;padding:5px 8px;font-size:13px;font-weight:700;color:#c0392b;border:1.5px solid #e5e7eb;border-radius:6px;text-align:right;background:#fff;font-family:inherit;max-width:100%"
+              onchange="bdSimpanBiayaTempat(${j.id},'${tempatEnc}',this.value);this.style.background='#fff'"
+              style="width:100px;padding:5px 8px;font-size:13px;font-weight:700;color:#c0392b;border:1.5px solid #e5e7eb;border-radius:6px;text-align:right;background:${(j.biayaAuto&&j.biayaAuto[tempat])?'#fef08a':'#fff'};font-family:inherit;max-width:100%"
               onfocus="this.style.borderColor='#1a6b6b'" onblur="this.style.borderColor='#e5e7eb'"
               title="Biaya per orang dari ${tempat}"/>
             <span style="font-size:11px;color:#9ca3af;margin-left:3px">/org</span>
@@ -8601,7 +8665,7 @@ function bdRefresh(){
     });
   });
 
-  wrap.innerHTML=`
+  wrap.innerHTML=notaAuto+`
     <div class="card" style="margin-bottom:16px">
       <div class="card-header" style="padding:12px 16px"><h3 style="font-size:14px;margin:0">📊 Ringkasan Pagu — ${NAMA_BULAN_ID[bulan-1]} ${tahun}</h3></div>
       <div class="card-body" style="padding:14px 16px"><div id="bd-ringkasan"></div></div>
@@ -17162,6 +17226,254 @@ function deteksiNamaAsing(namaListOverride){
 // ═══════════════════════════════════════════════════════
 // EXPORT EXCEL
 // ═══════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════════════════
+// REKAP PERJALANAN DINAS DALAM DAERAH (BOK) — unduh Excel per bulan / tahun
+// Format mengikuti file "PKM BANIONA_REKAPAN PERJADIN BOK_TA 2025":
+// satu sheet per bulan, satu baris per pegawai per Surat Tugas.
+// ═══════════════════════════════════════════════════════════════════════
+const RPJ_BULAN=['JANUARI','FEBRUARI','MARET','APRIL','MEI','JUNI','JULI','AGUSTUS','SEPTEMBER','OKTOBER','NOVEMBER','DESEMBER'];
+const RPJ_ROMAWI=['I','II','III','IV','V','VI','VII','VIII','IX','X','XI','XII'];
+
+function rpjFmtNIP(nip){
+  const n=String(nip||'').replace(/\s+/g,'');
+  if(!n||n==='-') return '-';
+  if(/^\d{18}$/.test(n)) return n.slice(0,8)+' '+n.slice(8,14)+' '+n.slice(14,15)+' '+n.slice(15);
+  return String(nip);
+}
+
+function rpjNomorRomawi(nomor){
+  if(!nomor) return '';
+  return String(nomor).replace(/\/([0-9]{1,2})\//g,function(_,m){
+    const i=parseInt(m,10)-1;
+    return (i>=0&&i<12)?'/'+RPJ_ROMAWI[i]+'/':_;
+  });
+}
+
+// Kumpulkan baris rekap untuk satu bulan: satu baris per pegawai per jadwal
+function rpjKumpulkan(bulan,tahun){
+  const rows=[];
+  const jadwal=(db.jadwal||[]).filter(function(j){
+    return j.tanggal && parseInt(j.tanggal.slice(0,4),10)===tahun && parseInt(j.tanggal.slice(5,7),10)===bulan;
+  });
+  jadwal.forEach(function(j){
+    const lok=(db.lokasi||[]).find(function(l){return l.id===j.lokasiId;});
+    const stList=(db.suratTugas||[]).filter(function(s){return s.jadwalId===j.id;});
+    const mHari=String(j.lama||'').match(/^(\d+)/);
+    const hari=mHari?Math.max(1,Math.min(parseInt(mHari[1],10)||1,30)):1;
+    const allIds=[j.pegawaiUtamaId].concat(j.pengikutIds||[]).filter(Boolean);
+    const y=parseInt(j.tanggal.slice(0,4),10), m=parseInt(j.tanggal.slice(5,7),10), d=parseInt(j.tanggal.slice(8,10),10);
+    allIds.forEach(function(pid){
+      const st=stList.find(function(s){return [].concat(s.pegawaiIds||[],s.pengikutIds||[]).indexOf(pid)>=0;})||stList[0]||null;
+      const snap=(st&&(st.snapshotPegawai||[]).find(function(x){return x.id===pid;}))
+        ||(j.snapshotPegawai||[]).find(function(x){return x.id===pid;})
+        ||(db.pegawai||[]).find(function(x){return x.id===pid;});
+      if(!snap) return;
+      const pDb=(db.pegawai||[]).find(function(x){return x.id===pid;});
+      const tmpKey=snap.tempatBerangkat||(pDb&&pDb.tempatBerangkat)||'UPTD Puskesmas Baniona';
+      const biaya=(j.biayaPerTempat&&j.biayaPerTempat[tmpKey]!==undefined)?j.biayaPerTempat[tmpKey]:(j.biayaTransport||0);
+      let nomor='';
+      if(st&&st.nomorST) nomor=rpjNomorRomawi(st.nomorST);
+      else if(j.nomorSuratManual) nomor=j.nomorSuratManual;
+      else if(j.nomorUrut) nomor=String(j.nomorUrut).padStart(4,'0')+'/ST/BOK/PKM.BO/'+RPJ_ROMAWI[m-1]+'/'+y;
+      const tglSelesai=new Date(Date.UTC(y,m-1,d+hari-1));
+      rows.push({
+        nama:snap.nama||'-', nip:rpjFmtNIP(snap.nip), pangkat:snap.pangkat||'-',
+        nomor:nomor, hari:hari, tanggal:j.tanggal,
+        y:y, m:m, d:d,
+        ey:tglSelesai.getUTCFullYear(), em:tglSelesai.getUTCMonth()+1, ed:tglSelesai.getUTCDate(),
+        tujuan:String((lok&&(lok.desa||lok.nama))||'-').toUpperCase(),
+        tarif:parseInt(biaya,10)||0,
+        _urut:parseInt(String(nomor).match(/^\d+/)||[0],10)||0
+      });
+    });
+  });
+  rows.sort(function(a,b){
+    if(a.tanggal!==b.tanggal) return a.tanggal<b.tanggal?-1:1;
+    if(a._urut!==b._urut) return a._urut-b._urut;
+    return a.nama<b.nama?-1:(a.nama>b.nama?1:0);
+  });
+  return rows;
+}
+
+function rpjTahunOpsi(){
+  const set=new Set([new Date().getFullYear()]);
+  (db.jadwal||[]).forEach(function(j){ if(j.tanggal) set.add(parseInt(j.tanggal.slice(0,4),10)); });
+  return Array.from(set).filter(Boolean).sort(function(a,b){return b-a;});
+}
+
+function renderRekapPerjadin(){
+  const el=document.getElementById('panel-rekap-perjadin'); if(!el) return;
+  const now=new Date();
+  const per=(typeof getPeriodeMgmtDefault==='function')?getPeriodeMgmtDefault():{bulan:now.getMonth()+1,tahun:now.getFullYear()};
+  const bulanOpts='<option value="0">Seluruh tahun (12 sheet)</option>'+RPJ_BULAN.map(function(b,i){
+    return '<option value="'+(i+1)+'"'+((i+1)===per.bulan?' selected':'')+'>'+b.charAt(0)+b.slice(1).toLowerCase()+'</option>';
+  }).join('');
+  const tahunOpts=rpjTahunOpsi().map(function(y){
+    return '<option value="'+y+'"'+(y===per.tahun?' selected':'')+'>'+y+'</option>';
+  }).join('');
+  const sel='padding:6px 10px;border:1.5px solid var(--line);border-radius:var(--radius);font-size:13px;font-weight:600';
+  el.innerHTML='<div style="padding:16px;">'
+    +'<div style="display:flex;align-items:center;gap:10px;margin-bottom:16px;flex-wrap:wrap">'
+    +'<h2 style="margin:0;font-size:18px;font-weight:800;color:#1a6b6b;flex:1;min-width:160px">📑 Rekap Perjalanan Dinas BOK</h2>'
+    +'<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">'
+    +'<label style="font-size:12px;font-weight:600;color:var(--muted)">Bulan:</label>'
+    +'<select id="rpj-bulan" onchange="rpjRefresh()" style="'+sel+';max-width:190px">'+bulanOpts+'</select>'
+    +'<label style="font-size:12px;font-weight:600;color:var(--muted)">Tahun:</label>'
+    +'<select id="rpj-tahun" onchange="rpjRefresh()" style="'+sel+';max-width:90px">'+tahunOpts+'</select>'
+    +'</div></div>'
+    +'<div id="rpj-info"></div></div>';
+  rpjRefresh();
+}
+
+function rpjPilihan(){
+  return {
+    bulan:parseInt((document.getElementById('rpj-bulan')||{}).value||'0',10)||0,
+    tahun:parseInt((document.getElementById('rpj-tahun')||{}).value||new Date().getFullYear(),10)
+  };
+}
+
+function rpjRefresh(){
+  const box=document.getElementById('rpj-info'); if(!box) return;
+  const p=rpjPilihan();
+  const bulanList=p.bulan?[p.bulan]:[1,2,3,4,5,6,7,8,9,10,11,12];
+  let totalBaris=0, totalRp=0, tbody='';
+  bulanList.forEach(function(b){
+    const rows=rpjKumpulkan(b,p.tahun);
+    const rp=rows.reduce(function(s,r){return s+r.hari*r.tarif;},0);
+    totalBaris+=rows.length; totalRp+=rp;
+    tbody+='<tr style="border-bottom:1px solid #e5e7eb"><td style="padding:8px 12px;font-size:13px">'+RPJ_BULAN[b-1].charAt(0)+RPJ_BULAN[b-1].slice(1).toLowerCase()+' '+p.tahun+'</td>'
+      +'<td style="padding:8px 12px;font-size:13px;text-align:center">'+rows.length+'</td>'
+      +'<td style="padding:8px 12px;font-size:13px;text-align:right">'+(rp?fmtRp(rp):'-')+'</td></tr>';
+  });
+  const judul=p.bulan?(RPJ_BULAN[p.bulan-1].charAt(0)+RPJ_BULAN[p.bulan-1].slice(1).toLowerCase()+' '+p.tahun):('Tahun '+p.tahun);
+  box.innerHTML='<div class="card" style="margin-bottom:16px"><div class="card-body" style="padding:16px;display:flex;align-items:center;gap:14px;flex-wrap:wrap">'
+    +'<div style="flex:1;min-width:200px"><div style="font-weight:700;font-size:14px">Rekap '+judul+'</div>'
+    +'<div style="font-size:12px;color:var(--muted);margin-top:2px">'+totalBaris+' baris (pegawai × surat tugas) · total Rp '+(totalRp?fmtRp(totalRp).replace(/^Rp\s*/,''):'0')+'</div></div>'
+    +'<button class="btn btn-primary" onclick="unduhRekapPerjadin()"'+(totalBaris?'':' disabled style="opacity:.55"')+'>📥 Unduh Excel (.xlsx)</button>'
+    +'</div></div>'
+    +'<div class="card"><div class="table-wrap" style="overflow-x:auto"><table style="width:100%"><thead><tr style="background:rgba(21,128,61,.92);color:white">'
+    +'<th style="padding:10px 12px;font-size:11px;text-align:left">Bulan</th><th style="padding:10px 12px;font-size:11px;text-align:center">Jumlah baris</th><th style="padding:10px 12px;font-size:11px;text-align:right">Total uang harian</th></tr></thead>'
+    +'<tbody>'+tbody+'</tbody></table></div></div>'
+    +'<div style="margin-top:10px;font-size:12px;color:var(--muted)">Isi: pegawai, NIP, pangkat, nomor dan tanggal surat tugas, desa tujuan, jumlah hari, dan tarif sesuai menu Biaya Perjalanan Dinas. Kolom transport lokal dan hotel dikosongkan seperti file acuan.</div>';
+}
+
+// Tulis satu sheet bulanan ke workbook
+function rpjTulisSheet(wb,bulan,tahun,rows){
+  const ws=wb.addWorksheet(RPJ_BULAN[bulan-1]+' '+tahun,{
+    views:[{state:'pageBreakPreview',zoomScaleNormal:100}]
+  });
+  const BIRU='FF9DC3E6', KUNING='FFFFC000', PUTIH='FFFFFFFF';
+  const thin={style:'thin'}, B4={left:thin,right:thin,top:thin,bottom:thin};
+  const F=function(bold){return {name:'Arial',size:9,bold:!!bold};};
+  const fill=function(c){return {type:'pattern',pattern:'solid',fgColor:{argb:c}};};
+  const NF_RP='_-"Rp"* #,##0_-;\\-"Rp"* #,##0_-;_-"Rp"* "-"??_-;_-@_-';
+  const NF_ACC='_(* #,##0_);_(* \\(#,##0\\);_(* "-"??_);_(@_)';
+
+  const lebar={A:4,B:34.27,C:27,D:18.18,E:19.18,F:25.18,G:7.73,H:18.45,I:7.27,J:8.27,K:8.27,L:8.27,M:8.27,N:8.27,O:21.18,P:7.82,Q:14.73,R:12.18,S:14.82,T:13.27,U:15.45,V:10.18,W:10,X:18.45};
+  Object.keys(lebar).forEach(function(k){ws.getColumn(k).width=lebar[k];});
+
+  // Judul
+  ws.getCell('W1').value='Lampiran x.a'; ws.getCell('W1').font=F(false); ws.getCell('W1').alignment={horizontal:'right'};
+  [['A2','REKAP PERJALANAN DINAS DALAM DAERAH'],['A3','DINAS KESEHATAN UPTD PUSKESMAS BANIONA'],['A4','KABUPATEN FLORES TIMUR'],['A5','TA '+tahun]].forEach(function(x){
+    ws.mergeCells(x[0]+':W'+x[0].slice(1));
+    const c=ws.getCell(x[0]); c.value=x[1]; c.font=F(true); c.alignment={horizontal:'center',vertical:x[0]==='A5'?'middle':undefined,wrapText:x[0]==='A5'||undefined};
+  });
+
+  // Tajuk (baris 7-11)
+  const merges=['A7:A9','B7:B9','C7:C9','D7:D9','E7:E9','F7:O7','F8:F9','G8:G9','H8:H9','I8:K9','L8:N9','O8:O9','P7:W7','P8:S8','T8:T9','U8:U9','V8:V9','W8:W9'];
+  merges.forEach(function(r){ws.mergeCells(r);});
+  const kolomBiru=['A','B','C','D','E','P','Q','R','S','T','U','V','W'];
+  const semuaKol=['A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P','Q','R','S','T','U','V','W'];
+  for(let r=7;r<=10;r++){
+    semuaKol.forEach(function(k){
+      const c=ws.getCell(k+r);
+      c.font=F(true); c.border=B4;
+      c.fill=fill(kolomBiru.indexOf(k)>=0?BIRU:KUNING);
+      c.alignment={horizontal:'center',vertical:'middle',wrapText:(r>=8)||undefined};
+    });
+  }
+  ws.getRow(9).height=46;
+  ws.getCell('H10').border={left:thin,right:thin,bottom:thin};
+  const T={A7:'No.',B7:'Nama Pelaksana Tugas',C7:'NIP',D7:'Pangkat / Golongan',E7:'OPD',F7:'Surat Tugas',P7:'Realisasi Keuangan (Rp) Sesuai SPJ',
+    F8:'Nomor Surat Tugas',G8:'Jml Hari',H8:'Tanggal Surat Tugas\n(Tgl/Bln/Tahun)',I8:'Tgl. Mulai',L8:'Tgl. Selesai',O8:'Desa/Kecamatan Tujuan Tugas',
+    P8:'Uang Harian dan Uang Representasi',T8:'Transport Lokal',U8:'Nama Hotel',V8:'Harga Penginapan',W8:'Total',
+    P9:'Jml Hari',Q9:'Tarif Uang Harian\n(per hari)',R9:'Tarif Uang Representasi\n(per hari)',S9:'Total Uang Harian dan Uang Representasi  yang Diterima'};
+  Object.keys(T).forEach(function(k){ws.getCell(k).value=T[k];});
+  ['I','J','K','L','M','N'].forEach(function(k,i){
+    const c=ws.getCell(k+'10'); c.value=['tgl','bln','thn'][i%3];
+    c.font=F(true); c.fill=fill(KUNING); c.border={left:thin,right:thin,bottom:thin};
+    c.alignment={horizontal:'center',vertical:'middle',wrapText:true};
+  });
+  semuaKol.forEach(function(k,i){
+    const c=ws.getCell(k+'11'); c.value=i+1;
+    c.font=F(true); c.fill=fill(PUTIH); c.border=B4; c.alignment={horizontal:'center',vertical:'middle'};
+  });
+
+  // Data
+  const kosong=function(c){c.fill=fill(PUTIH);c.border=B4;};
+  rows.forEach(function(r,i){
+    const n=12+i;
+    ws.getRow(n).height=12;
+    const g=function(k){return ws.getCell(k+n);};
+    g('A').value=i+1;
+    g('B').value=r.nama;
+    g('C').value=r.nip;
+    g('D').value=r.pangkat;
+    g('E').value='Puskesmas Baniona';
+    g('F').value=r.nomor||'';
+    g('G').value=r.hari;
+    g('H').value=new Date(Date.UTC(r.y,r.m-1,r.d));
+    g('I').value=r.d; g('J').value=r.m; g('K').value=r.y;
+    if(r.hari===1){
+      g('L').value={formula:'I'+n,result:r.d}; g('M').value={formula:'J'+n,result:r.m}; g('N').value={formula:'K'+n,result:r.y};
+    } else { g('L').value=r.ed; g('M').value=r.em; g('N').value=r.ey; }
+    g('O').value=r.tujuan;
+    g('P').value=r.hari;
+    g('Q').value=r.tarif;
+    g('R').value=0;
+    g('S').value={formula:'(P'+n+'*Q'+n+')+(R'+n+'*(P'+n+'))',result:r.hari*r.tarif};
+    g('W').value={formula:'S'+n+'+T'+n+'+V'+n,result:r.hari*r.tarif};
+    semuaKol.forEach(function(k){
+      const c=g(k); kosong(c); c.font=F(false);
+      c.alignment={horizontal:'center',vertical:'middle'};
+    });
+    ['B'].forEach(function(k){g(k).alignment={};});
+    ['C','D'].forEach(function(k){g(k).alignment={horizontal:'center'};});
+    g('F').numFmt='@';
+    g('G').numFmt=NF_ACC;
+    g('H').numFmt='[$-409]d\\-mmm\\-yy;@';
+    ['I','J','K','L','M','N'].forEach(function(k){g(k).numFmt='0';});
+    ['Q','S'].forEach(function(k){g(k).numFmt=NF_RP; g(k).alignment={vertical:'middle'};});
+    ['R','T','U','V'].forEach(function(k){g(k).numFmt=NF_ACC; g(k).alignment={vertical:'middle'};});
+    g('W').numFmt=NF_ACC;
+  });
+
+  const akhir=Math.max(12+rows.length-1,12);
+  ws.pageSetup={orientation:'portrait',scale:31,horizontalDpi:360,verticalDpi:360,
+    margins:{left:0.7,right:0.7,top:0.75,bottom:0.75,header:0.3,footer:0.3},
+    printArea:'A1:X'+(akhir+5)};
+}
+
+async function unduhRekapPerjadin(){
+  if(typeof ExcelJS==='undefined'){ showToast('Pustaka Excel belum termuat. Periksa internet lalu coba lagi.','error'); return; }
+  const p=rpjPilihan();
+  const bulanList=p.bulan?[p.bulan]:[1,2,3,4,5,6,7,8,9,10,11,12];
+  const data=bulanList.map(function(b){return {b:b,rows:rpjKumpulkan(b,p.tahun)};});
+  if(!data.some(function(x){return x.rows.length;})){ showToast('Belum ada data perjalanan dinas pada periode ini','error'); return; }
+  const wb=new ExcelJS.Workbook();
+  wb.creator='UPTD Puskesmas Baniona';
+  data.forEach(function(x){ rpjTulisSheet(wb,x.b,p.tahun,x.rows); });
+  const buffer=await wb.xlsx.writeBuffer();
+  const blob=new Blob([buffer],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');
+  const nama=p.bulan?(RPJ_BULAN[p.bulan-1].charAt(0)+RPJ_BULAN[p.bulan-1].slice(1).toLowerCase()+'_'+p.tahun):('TA_'+p.tahun);
+  a.href=url; a.download='Rekap_Perjadin_BOK_'+nama+'.xlsx';
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(function(){URL.revokeObjectURL(url);},2000);
+  showToast('Rekap perjalanan dinas diunduh ✓','success');
+}
+
 async function exportExcel(){
   if(!submitted){alert("Klik Hitung Sekarang terlebih dahulu.");return;}
   const b=getBulan(),t=getTahun();
