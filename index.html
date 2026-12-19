@@ -12,6 +12,212 @@
 <meta name="apple-mobile-web-app-title" content="PKM BO">
 <link rel="apple-touch-icon" href="/icons/icon-192x192.png">
 <!-- Firebase SDK -->
+<script>
+(function(){
+'use strict';
+// ═══ PENYIMPANAN INDEXEDDB + KUNCI OFFLINE ═══
+// LS = pengganti localStorage dengan API sinkron. Data disimpan di memori + IndexedDB (write-behind).
+// Kunci kecil (sesi, aktivitas, riwayat navigasi) tetap di localStorage asli.
+var STAY={'st_app_session_v1':1,'st_app_last_activity':1,'st_app_last_panel':1,'app_nav_history':1,'_restoring_backup':1,'_last_auto_backup':1};
+var real=window.localStorage;
+var mem=new Map(), dirty=new Set(), useIDB=false, idb=null, chain=Promise.resolve(), sched=false;
+
+function openIDB(){
+  return new Promise(function(res,rej){
+    if(!window.indexedDB) return rej(new Error('IndexedDB tidak tersedia'));
+    var r=indexedDB.open('baniona_store',1);
+    r.onupgradeneeded=function(){ r.result.createObjectStore('kv'); };
+    r.onsuccess=function(){ res(r.result); };
+    r.onerror=function(){ rej(r.error||new Error('Gagal membuka IndexedDB')); };
+    r.onblocked=function(){ rej(new Error('IndexedDB terblokir')); };
+  });
+}
+function idbAll(){
+  return new Promise(function(res,rej){
+    var out=[], c=idb.transaction('kv','readonly').objectStore('kv').openCursor();
+    c.onsuccess=function(){ var cur=c.result; if(cur){ out.push([cur.key,cur.value]); cur['continue'](); } else res(out); };
+    c.onerror=function(){ rej(c.error); };
+  });
+}
+function idbWrite(fn){
+  return new Promise(function(res,rej){
+    var t=idb.transaction('kv','readwrite'); fn(t.objectStore('kv'));
+    t.oncomplete=function(){ res(); };
+    t.onerror=function(){ rej(t.error||new Error('Gagal menulis IndexedDB')); };
+    t.onabort=function(){ rej(t.error||new Error('Penulisan IndexedDB dibatalkan')); };
+  });
+}
+function reportErr(e){ try{ if(window.__lsError) window.__lsError(e); }catch(_){} }
+function writeDirty(){
+  var keys=Array.from(dirty); if(!keys.length) return Promise.resolve();
+  dirty.clear();
+  return idbWrite(function(s){ keys.forEach(function(k){ if(mem.has(k)) s.put(mem.get(k),k); else s['delete'](k); }); })
+    .catch(function(e){ keys.forEach(function(k){ dirty.add(k); }); reportErr(e); throw e; });
+}
+function flush(){ sched=false; chain=chain.then(writeDirty,writeDirty); return chain; }
+function schedule(){ if(sched) return; sched=true; setTimeout(function(){ flush()['catch'](function(){}); },50); }
+
+var LS={
+  getItem:function(k){ if(!useIDB||STAY[k]) return real.getItem(k); return mem.has(k)?mem.get(k):null; },
+  setItem:function(k,v){
+    v=String(v);
+    if(!useIDB||STAY[k]){ real.setItem(k,v); return; }
+    mem.set(k,v); dirty.add(k); schedule();
+  },
+  removeItem:function(k){
+    if(!useIDB||STAY[k]){ real.removeItem(k); return; }
+    mem['delete'](k); dirty.add(k); schedule();
+  },
+  clear:function(){
+    if(useIDB){ mem.forEach(function(v,k){ dirty.add(k); }); mem.clear(); schedule(); }
+    real.clear();
+  },
+  key:function(i){
+    if(!useIDB) return real.key(i);
+    var ks=[]; for(var j=0;j<real.length;j++) ks.push(real.key(j));
+    mem.forEach(function(v,k){ ks.push(k); });
+    return i<ks.length?ks[i]:null;
+  },
+  get length(){ return useIDB?(real.length+mem.size):real.length; },
+  flush:function(){ return useIDB?flush():Promise.resolve(); }
+};
+window.LS=LS;
+window.__lsMode='memuat';
+
+function migrate(){
+  var keys=[]; for(var i=0;i<real.length;i++) keys.push(real.key(i));
+  var move=keys.filter(function(k){ return !STAY[k]; });
+  move.forEach(function(k){ if(!mem.has(k)){ mem.set(k,real.getItem(k)); dirty.add(k); } });
+  return flush().then(function(){ return idbAll(); }).then(function(rows){
+    var m=new Map(rows);
+    var ok=move.every(function(k){ return m.has(k) && m.get(k)===mem.get(k); });
+    if(!ok) throw new Error('Verifikasi migrasi gagal');
+    move.forEach(function(k){ try{ real.removeItem(k); }catch(e){} });
+    if(move.length) console.log('[IDB] Migrasi selesai:',move.length,'item dipindah dari localStorage');
+  });
+}
+window.__LS_READY=openIDB().then(function(d){ idb=d; return idbAll(); }).then(function(rows){
+  rows.forEach(function(r){ mem.set(r[0],r[1]); });
+  useIDB=true;
+  return migrate();
+}).then(function(){
+  window.__lsMode='idb';
+  try{ if(navigator.storage&&navigator.storage.persist) navigator.storage.persist()['catch'](function(){}); }catch(e){}
+})['catch'](function(e){
+  console.warn('[IDB] Dipakai localStorage biasa:',e&&e.message);
+  useIDB=false; mem.clear(); dirty.clear();
+  window.__lsMode='localStorage (cadangan): '+(e&&e.message);
+});
+window.__lsError=function(e){
+  try{ showToast('⚠️ Gagal menyimpan ke penyimpanan perangkat: '+(e&&e.message||e)+'. Lakukan Backup sekarang.','error'); }catch(_){}
+};
+
+// ═══ KUNCI OFFLINE ═══
+var NET={locked:false,grace:false,fail:0,ov:null};
+window.__netLocked=false;
+function ping(){
+  return new Promise(function(res){
+    var done=false, c=window.AbortController?new AbortController():null;
+    function fin(v){ if(done) return; done=true; clearTimeout(t); res(v); }
+    var t=setTimeout(function(){ try{ if(c) c.abort(); }catch(e){} fin(false); },6000);
+    fetch('/manifest.json?_='+Date.now(),{method:'HEAD',cache:'no-store',signal:c?c.signal:undefined})
+      .then(function(){ fin(true); },function(){ fin(false); });
+  });
+}
+function buildOverlay(){
+  var d=document.createElement('div');
+  d.id='net-lock';
+  d.setAttribute('role','alertdialog');
+  d.style.cssText='position:fixed;inset:0;z-index:2147483000;background:rgba(15,23,42,.94);color:#fff;display:flex;align-items:center;justify-content:center;padding:24px;font-family:system-ui,sans-serif;text-align:center';
+  d.innerHTML='<div style="max-width:420px"><div style="font-size:44px;margin-bottom:8px">📡</div>'
+   +'<div style="font-size:20px;font-weight:700;margin-bottom:8px">Jaringan terputus</div>'
+   +'<div id="net-lock-msg" style="font-size:15px;line-height:1.5;opacity:.9">Aplikasi dikunci sampai tersambung kembali. Data tidak akan berubah selama terkunci.</div>'
+   +'<div id="net-lock-act" style="margin-top:18px"></div></div>';
+  return d;
+}
+function lock(){
+  if(NET.locked) return;
+  NET.locked=true; window.__netLocked=true;
+  if(!NET.ov) NET.ov=buildOverlay();
+  document.documentElement.appendChild(NET.ov);
+  try{ document.body.inert=true; }catch(e){}
+  try{ if(document.activeElement&&document.activeElement.blur) document.activeElement.blur(); }catch(e){}
+  setMsg('Aplikasi dikunci sampai tersambung kembali. Data tidak akan berubah selama terkunci.');
+  setAct('');
+}
+function setMsg(t){ var e=document.getElementById('net-lock-msg'); if(e) e.textContent=t; }
+function setAct(h){ var e=document.getElementById('net-lock-act'); if(e) e.innerHTML=h; }
+function btn(id,label,bg){ return '<button id="'+id+'" style="margin:4px;padding:10px 16px;border:0;border-radius:8px;font-size:14px;font-weight:600;color:#fff;background:'+bg+';cursor:pointer">'+label+'</button>'; }
+function unlockOpen(){
+  NET.locked=false; window.__netLocked=false;
+  if(NET.ov&&NET.ov.parentNode) NET.ov.parentNode.removeChild(NET.ov);
+  try{ document.body.inert=false; }catch(e){}
+}
+function onBack(){
+  if(!window._cloudDirty){
+    setMsg('Tersambung kembali. Memuat data terbaru dari Cloud…'); setAct('');
+    setTimeout(function(){ location.reload(); },600);
+    return;
+  }
+  setMsg('Tersambung kembali. Ada perubahan terakhir yang belum masuk Cloud. Pilih: unggah perubahan itu ke Cloud (menimpa data Cloud), atau muat ulang dari Cloud (perubahan terakhir itu hilang).');
+  setAct(btn('net-up','Unggah ke Cloud','#16a34a')+btn('net-re','Muat ulang dari Cloud','#475569'));
+  document.getElementById('net-up').onclick=function(){
+    unlockOpen();
+    try{ _lastSavedSnapshot=null; saveDB(); }catch(e){ console.error(e); }
+  };
+  document.getElementById('net-re').onclick=function(){
+    window._cloudDirty=false; location.reload();
+  };
+}
+var backShown=false;
+function check(){
+  ping().then(function(ok){
+    if(ok){
+      NET.fail=0;
+      if(NET.locked && !backShown){ backShown=true; onBack(); }
+    } else if(!NET.locked && !NET.grace){
+      NET.grace=true; // jeda singkat: gangguan sesaat tidak langsung mengunci
+      setTimeout(function(){
+        ping().then(function(ok2){ NET.grace=false; if(!ok2){ backShown=false; lock(); } });
+      },4000);
+    } else if(NET.locked && backShown){
+      backShown=false; setMsg('Jaringan terputus lagi. Aplikasi tetap dikunci.'); setAct('');
+    }
+  });
+}
+window.__netCheck=check;
+function startNet(){
+  if(!/^https?:$/.test(location.protocol)) return;
+  window.addEventListener('offline',check);
+  window.addEventListener('online',check);
+  setInterval(check,10000);
+  setInterval(function(){ if(NET.locked) check(); },3000);
+}
+
+// ═══ JALANKAN SCRIPT APLIKASI SETELAH IndexedDB SIAP ═══
+function boot(){
+  var nodes=document.querySelectorAll('script[type="text/plain"][data-app]');
+  var q=[], oD=document.addEventListener, oW=window.addEventListener;
+  document.addEventListener=function(t,f,o){ if(t==='DOMContentLoaded'){ q.push(f); return; } return oD.call(this,t,f,o); };
+  window.addEventListener=function(t,f,o){ if(t==='load'||t==='DOMContentLoaded'){ q.push(f); return; } return oW.call(this,t,f,o); };
+  try{
+    Array.prototype.forEach.call(nodes,function(n){
+      var s=document.createElement('script'); s.text=n.textContent;
+      n.parentNode.insertBefore(s,n.nextSibling);
+    });
+  } finally { document.addEventListener=oD; window.addEventListener=oW; }
+  q.forEach(function(f){ try{ f.call(document,new Event('DOMContentLoaded')); }catch(e){ console.error(e); } });
+  if(typeof window.onload==='function'){ try{ window.onload(new Event('load')); }catch(e){ console.error(e); } }
+  startNet();
+}
+var loaded=new Promise(function(res){
+  if(document.readyState==='complete') res(); else oW0(res);
+});
+function oW0(res){ window.addEventListener('load',function(){ res(); },{once:true}); }
+Promise.all([window.__LS_READY,loaded]).then(boot);
+})();
+
+</script>
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
 <script>
@@ -77,7 +283,7 @@
         }
         // Belum pernah migrasi → sumber = data di browser ini (admin), bukan Cloud lama yang usang
         try{
-          const raw=localStorage.getItem('st_app_db_v2'); const l=raw?JSON.parse(raw):null;
+          const raw=LS.getItem('st_app_db_v2'); const l=raw?JSON.parse(raw):null;
           if(l && Array.isArray(l.jadwal) && l.jadwal.length){
             const msg='MIGRASI PENYIMPANAN\n\nData di perangkat ini:\n• Jadwal: '+l.jadwal.length+'\n• Surat Tugas: '+(l.suratTugas||[]).length+'\n• Pegawai: '+(l.pegawai||[]).length+'\n• Lokasi: '+(l.lokasi||[]).length+'\n\nJalankan migrasi HANYA jika ini perangkat admin dengan data paling lengkap (patokan: ST 1128, Pegawai 70, Lokasi 136) dan backup sudah dibuat.\n\nLanjutkan?';
             if(confirm(msg)){
@@ -1094,7 +1300,7 @@
 
 <div class="toast-container" id="toast-container"></div>
 
-<script>
+<script type="text/plain" data-app>
 // ═══════════════════════════════════════════════
 // DATA STORE
 // ═══════════════════════════════════════════════
@@ -1179,7 +1385,7 @@ function saveDB(){
         if(_maxDoc>800000){
           window._warnBesar=true;
           try{ showToast('⚠️ Satu dokumen bulanan mendekati batas Cloud (1 MB). Lakukan Backup & hubungi admin.','error'); }catch(e){}
-        } else if(snapshot.length>4000000){
+        } else if(snapshot.length>4000000 && window.__lsMode!=='idb'){
           window._warnBesar=true;
           try{ showToast('⚠️ Penyimpanan browser hampir penuh (batas ±5 MB). Lakukan Backup & arsipkan data lama.','error'); }catch(e){}
         }
@@ -1187,7 +1393,7 @@ function saveDB(){
       const ind=document.getElementById('save-indicator');
       if(ind){ ind.className='saving'; ind.innerHTML='⏳ Menyimpan…'; }
       // Simpan ke localStorage sebagai cache offline
-      localStorage.setItem(DB_KEY, snapshot);
+      LS.setItem(DB_KEY, snapshot);
       _lastSavedSnapshot=snapshot;
       // Simpan ke Firestore (realtime sync antar perangkat)
       // Guard: jangan push ke Firestore kalau data tidak punya konten bermakna
@@ -1196,17 +1402,17 @@ function saveDB(){
                        (_dbObj.suratTugas&&_dbObj.suratTugas.length>0)||
                        (_dbObj.jenisKegiatan&&_dbObj.jenisKegiatan.length>0)||
                        (_dbObj.pegawai&&_dbObj.pegawai.length>2);
-      if(window._FB_DOC && _adaKonten){
+      if(window.__netLocked){ window._cloudDirty=true; } else if(window._FB_DOC && _adaKonten){
         window._FB_DOC.set({ data: snapshot, updatedAt: new Date().toISOString() })
           .then(()=>{
-            console.log('[Firebase] Data tersimpan ke Firestore ✅');
+            console.log('[Firebase] Data tersimpan ke Firestore ✅'); window._cloudDirty=false;
             if(ind){
               ind.className='saved'; ind.innerHTML='☁️ Tersimpan di Cloud';
               setTimeout(()=>{ ind.className=''; ind.innerHTML=''; },2500);
             }
           })
           .catch(err=>{
-            console.error('[Firebase] Gagal simpan ke Firestore:', err);
+            console.error('[Firebase] Gagal simpan ke Firestore:', err); window._cloudDirty=true; try{ if(window.__netCheck) window.__netCheck(); }catch(_e){}
             // Data hanya ada di perangkat ini — beri tahu pengguna (jangan diam-diam)
             if(ind){
               ind.className='saved'; ind.innerHTML='⚠️ GAGAL sync Cloud (hanya lokal)';
@@ -1296,7 +1502,7 @@ function loadDB(){
           if(parsed && Array.isArray(parsed.pegawai) && Array.isArray(parsed.lokasi)){
             db=_applyMigrasi(parsed);
             // Update localStorage sebagai cache offline
-            localStorage.setItem(DB_KEY, JSON.stringify(db));
+            LS.setItem(DB_KEY, JSON.stringify(db));
             _lastSavedSnapshot=JSON.stringify(db);
             try{ dbkRefreshSidebar(); }catch(e){}
             console.log('[Firebase] Data dimuat dari Firestore ✅'); window._fbLoaded=true;
@@ -1325,7 +1531,7 @@ function loadDB(){
 
   // Langsung load dari localStorage sebagai tampilan awal (cepat, sebelum Firestore balas)
   try{
-    const raw=localStorage.getItem(DB_KEY);
+    const raw=LS.getItem(DB_KEY);
     if(raw){
       const parsed=JSON.parse(raw);
       if(parsed && Array.isArray(parsed.pegawai) && Array.isArray(parsed.lokasi)){
@@ -1340,7 +1546,7 @@ function loadDB(){
   // ── Bersihkan ST yatim: ST yang jadwalId-nya merujuk ke jadwal yang sudah dihapus ──
   // PROTEKSI: jangan hapus ST jika jadwal kosong — bisa jadi data belum dimuat dari Firestore
   try{
-    if(!localStorage.getItem('_restoring_backup') && db.suratTugas && db.jadwal){
+    if(!LS.getItem('_restoring_backup') && db.suratTugas && db.jadwal){
       // PENTING: lewati pembersihan jika jadwal kosong untuk mencegah ST terhapus saat data belum siap
       if(db.jadwal.length === 0){
         console.log('[loadDB] Jadwal kosong — pembersihan ST yatim dilewati untuk keamanan data');
@@ -1359,7 +1565,7 @@ function loadDB(){
           }
         });
         if(db.suratTugas.length < sebelum){
-          localStorage.setItem(DB_KEY, JSON.stringify(db));
+          LS.setItem(DB_KEY, JSON.stringify(db));
           console.log('[loadDB] ST yatim dibersihkan:', sebelum - db.suratTugas.length);
         }
       }
@@ -1379,13 +1585,13 @@ function loadDB(){
           }
         }
       });
-      if(adaPerubahan) localStorage.setItem(DB_KEY, JSON.stringify(db));
+      if(adaPerubahan) LS.setItem(DB_KEY, JSON.stringify(db));
     }
   }catch(e){ console.error('Gagal migrasi nomorSuratManual:', e); }
 
   try{ _lastSavedSnapshot=JSON.stringify(db); }catch(e){}
   // Hapus flag restore setelah loadDB selesai (flag hanya aktif 1x reload)
-  try{ localStorage.removeItem('_restoring_backup'); }catch(e){}
+  try{ LS.removeItem('_restoring_backup'); }catch(e){}
 }
 
 // ── Loading screen ──
@@ -1446,7 +1652,7 @@ loadDB();
         return;
       }
       db=_applyMigrasi(parsed);
-      localStorage.setItem(DB_KEY, JSON.stringify(db));
+      LS.setItem(DB_KEY, JSON.stringify(db));
       _lastSavedSnapshot=JSON.stringify(db);
       try{ dbkRefreshSidebar(); }catch(e){}
       console.log('[Firebase] Data diperbarui dari perangkat lain 🔄');
@@ -1477,7 +1683,7 @@ loadDB();
   // 2) Tangkap semua interaksi pengguna di seluruh aplikasi (input,
   //    perubahan field, dan klik tombol/aksi apa pun) lalu jadwalkan
   //    penyimpanan otomatis, supaya perubahan yang lupa di-"Simpan"
-  //    tetap tersimpan ke localStorage.
+  //    tetap tersimpan ke LS.
   ['input','change','click','keyup'].forEach(function(evt){
     document.addEventListener(evt, function(){
       if(window._fbLoaded) try{ saveDB(); }catch(e){}
@@ -1490,7 +1696,7 @@ loadDB();
     try{
       clearTimeout(_saveTimer);
       const snapshot=JSON.stringify(db);
-      localStorage.setItem(DB_KEY, snapshot);
+      LS.setItem(DB_KEY, snapshot);
       // Simpan ke Firestore saat halaman ditutup/disembunyikan
       // Guard: JANGAN push jika data kosong (perangkat baru belum sempat load dari Firestore)
       const _dbObj=JSON.parse(snapshot);
@@ -1543,7 +1749,7 @@ window.downloadBackupJSON=downloadBackupJSON;
 (function checkAutoBackup(){
   try{
     const today=new Date().toISOString().slice(0,10);
-    if(localStorage.getItem('_last_auto_backup')===today) return;
+    if(LS.getItem('_last_auto_backup')===today) return;
     let tries=0;
     const timer=setInterval(function(){
       try{
@@ -1554,7 +1760,7 @@ window.downloadBackupJSON=downloadBackupJSON;
                     (db.jenisKegiatan&&db.jenisKegiatan.length>0);
         if(!punya) return; // tunggu data dimuat dari Cloud
         clearInterval(timer);
-        localStorage.setItem('_last_auto_backup', today);
+        LS.setItem('_last_auto_backup', today);
         setTimeout(function(){
           downloadBackupJSON();
           try{ showToast('💾 Backup otomatis harian didownload','success'); }catch(e){}
@@ -1870,7 +2076,7 @@ function doLogout(){
 function reloadApp(){
   if(confirm('Muat ulang aplikasi? Pastikan data sudah tersimpan.')){
     try{ if(typeof window.flushSave==='function') window.flushSave(); }catch(e){}
-    try{ localStorage.removeItem('st_app_last_panel'); }catch(e){}
+    try{ LS.removeItem('st_app_last_panel'); }catch(e){}
     location.reload();
   }
 }
@@ -1906,26 +2112,26 @@ const INACTIVITY_LIMIT_MS = 15 * 60 * 1000; // 15 menit tanpa aktivitas → logo
 
 function saveSession(){
   try{
-    localStorage.setItem(SESSION_KEY, JSON.stringify(currentUser));
-    localStorage.setItem(ACTIVITY_KEY, Date.now().toString());
+    LS.setItem(SESSION_KEY, JSON.stringify(currentUser));
+    LS.setItem(ACTIVITY_KEY, Date.now().toString());
   }catch(e){}
 }
 function clearSession(){
   try{
-    localStorage.removeItem(SESSION_KEY);
-    localStorage.removeItem(ACTIVITY_KEY);
+    LS.removeItem(SESSION_KEY);
+    LS.removeItem(ACTIVITY_KEY);
   }catch(e){}
 }
 
 // Update timestamp aktivitas terakhir
 function touchActivity(){
-  try{ localStorage.setItem(ACTIVITY_KEY, Date.now().toString()); }catch(e){}
+  try{ LS.setItem(ACTIVITY_KEY, Date.now().toString()); }catch(e){}
 }
 
 // Cek apakah sesi sudah kadaluarsa karena tidak aktif
 function isSessionExpired(){
   try{
-    const last = parseInt(localStorage.getItem(ACTIVITY_KEY)||'0');
+    const last = parseInt(LS.getItem(ACTIVITY_KEY)||'0');
     if(!last) return true;
     return (Date.now() - last) > INACTIVITY_LIMIT_MS;
   }catch(e){ return true; }
@@ -1957,7 +2163,7 @@ function stopInactivityWatcher(){
 function restoreSession(){
   let sessionData=null;
   try{
-    const raw=localStorage.getItem(SESSION_KEY);
+    const raw=LS.getItem(SESSION_KEY);
     if(raw){
       const parsed=JSON.parse(raw);
       if(parsed && parsed.role) sessionData=parsed;
@@ -2112,7 +2318,7 @@ const navHistory={
   // Load history dari localStorage
   load(){
     try{
-      const saved=localStorage.getItem(this.storageKey);
+      const saved=LS.getItem(this.storageKey);
       if(saved){
         const data=JSON.parse(saved);
         this.stack=data.stack||[];
@@ -2126,7 +2332,7 @@ const navHistory={
   // Simpan history ke localStorage
   save(){
     try{
-      localStorage.setItem(this.storageKey,JSON.stringify({
+      LS.setItem(this.storageKey,JSON.stringify({
         stack:this.stack,
         current:this.current
       }));
@@ -2159,7 +2365,7 @@ const navHistory={
   clear(){
     this.stack=[];
     this.current=null;
-    localStorage.removeItem(this.storageKey);
+    LS.removeItem(this.storageKey);
     this.updateUI();
   },
   
@@ -4461,7 +4667,7 @@ function lpdBukaWindow(f){
 <div style="margin-top:20pt;text-align:center;display:none" id="printBtn">
   <button onclick="window.print()" style="padding:10px 28px;background:#1a6b6b;color:#fff;border:none;border-radius:8px;font-size:13px;font-family:sans-serif;cursor:pointer">🖨️ Cetak / Simpan PDF</button>
 </div>
-<script>
+<script type="text/plain" data-app>
   document.getElementById('printBtn').style.display='block';
   window.onload = function(){
     // Auto-shrink: pastikan konten muat dalam 1 halaman (300mm = 1134px pada 96dpi, tapi kita pakai mm)
@@ -9518,7 +9724,7 @@ function rpkGetSetup(bulan, tahun) {
   if(!db.rpkSetup[key]){
     try{
       const lsKey=`rpk-setup-${tahun}-${String(bulan).padStart(2,'0')}`;
-      const old=localStorage.getItem(lsKey);
+      const old=LS.getItem(lsKey);
       if(old){ db.rpkSetup[key]=JSON.parse(old); saveDB(); }
     }catch(e){}
   }
@@ -10972,9 +11178,9 @@ function eksporData(){
   try{
     // Kumpulkan semua key localStorage milik aplikasi ini
     const snapshot={};
-    for(let i=0;i<localStorage.length;i++){
-      const k=localStorage.key(i);
-      snapshot[k]=localStorage.getItem(k);
+    for(let i=0;i<LS.length;i++){
+      const k=LS.key(i);
+      snapshot[k]=LS.getItem(k);
     }
     const json=JSON.stringify(snapshot,null,2);
     const blob=new Blob([json],{type:'application/json'});
@@ -11043,17 +11249,17 @@ function imporData(event){
       db.daftarBayarKeg=backupDB.daftarBayarKeg||[];
 
       // 2. Tulis semua key backup ke localStorage
-      localStorage.clear();
+      LS.clear();
       Object.entries(snapshot).forEach(([k,v])=>{
-        try{ localStorage.setItem(k,v); }catch(err2){}
+        try{ LS.setItem(k,v); }catch(err2){}
       });
 
       // 3. Paksa simpan db yang sudah di-inject ke localStorage
       //    Ini memastikan data backup yang benar tersimpan, bukan data default
-      localStorage.setItem(DB_KEY, JSON.stringify(db));
+      LS.setItem(DB_KEY, JSON.stringify(db));
 
       // 4. Verifikasi
-      const cekST=JSON.parse(localStorage.getItem(DB_KEY)||'{}');
+      const cekST=JSON.parse(LS.getItem(DB_KEY)||'{}');
       if(!cekST.suratTugas || cekST.suratTugas.length===0){
         throw new Error('Verifikasi gagal — suratTugas kosong setelah disimpan. Coba lagi.');
       }
@@ -11065,7 +11271,11 @@ function imporData(event){
         statusEl.style.color='#15803d';
         statusEl.style.border='1px solid #86efac';
         statusEl.innerHTML='✅ Data berhasil dipulihkan'+(window._FB_DOC?' dan diunggah ke Cloud':'')+'! '+_infoRestore+' Halaman akan dimuat ulang…';
-        setTimeout(()=>location.reload(),1500);
+        LS.flush().then(function(){ setTimeout(()=>location.reload(),1500); },function(eF){
+          window._restoringBackup=false;
+          statusEl.style.background='#fde8e8'; statusEl.style.color='#c0392b'; statusEl.style.border='1px solid #fca5a5';
+          statusEl.innerHTML='❌ Restore gagal disimpan ke penyimpanan perangkat: '+(eF&&eF.message||eF)+'. Jangan muat ulang.';
+        });
       };
       // PENTING: Cloud adalah sumber utama saat aplikasi dimuat (loadDB). Jika hasil restore
       // tidak diunggah ke Cloud dulu, data Cloud lama akan menimpa hasil restore setelah reload.
@@ -11075,7 +11285,7 @@ function imporData(event){
         statusEl.style.color='#854d0e';
         statusEl.style.border='1px solid #fde047';
         statusEl.innerHTML='⏳ Mengunggah hasil restore ke Cloud… jangan tutup halaman. '+_infoRestore;
-        window._FB_DOC.set({ data: localStorage.getItem(DB_KEY), updatedAt: new Date().toISOString() })
+        window._FB_DOC.set({ data: LS.getItem(DB_KEY), updatedAt: new Date().toISOString() })
           .then(_selesaiRestore)
           .catch(function(errCloud){
             window._restoringBackup=false;
@@ -11881,7 +12091,7 @@ function dbkCetak(){
   </div>
 </div>
 
-<script>
+<script type="text/plain" data-app>
 // ═══ PRESENSI ENGINE ═══
 
 let _modalNama="", _modalDs="";
@@ -12295,7 +12505,7 @@ function _prSinkronSaldoAkhir(){
 // Baca data presensi satu bulan (Firestore dulu, fallback localStorage)
 function _prBacaDataBulan(b,t){
   let lokal=null;
-  try{ lokal=JSON.parse(localStorage.getItem(getDbKey(b,t))||"null"); }catch(e){}
+  try{ lokal=JSON.parse(LS.getItem(getDbKey(b,t))||"null"); }catch(e){}
   const fb=_getPresensiFirestoreDoc(b,t);
   if(!fb) return Promise.resolve(lokal);
   return fb.get().then(function(snap){
@@ -12354,7 +12564,7 @@ function _prMuatSaldoAwal(bulan, tahun){
   };
   const selesai=function(){ if(getDbKey()===forKey){ _prSaldoAwalSiapKey=forKey; _prSinkronSaldoAkhir(); } };
   let lokal=null;
-  try{ lokal=_prSaldoDariData(JSON.parse(localStorage.getItem(pvKey)||"null")); }catch(e){}
+  try{ lokal=_prSaldoDariData(JSON.parse(LS.getItem(pvKey)||"null")); }catch(e){}
   if(lokal) terapkan(lokal);
   // Ambil saldo akhir bulan lalu; bila belum tercatat, dihitung dari data bulan itu (berantai ke bulan-bulan sebelumnya)
   _prSaldoAkhirBulan(pv.b,pv.t,0).then(function(sa){ terapkan(sa||lokal); selesai(); })
@@ -12362,11 +12572,11 @@ function _prMuatSaldoAwal(bulan, tahun){
 }
 
 function getBonusPool(){
-  try{ return JSON.parse(localStorage.getItem(BONUS_POOL_KEY)||"{}"); }
+  try{ return JSON.parse(LS.getItem(BONUS_POOL_KEY)||"{}"); }
   catch(e){ return {}; }
 }
 function saveBonusPool(pool){
-  try{ localStorage.setItem(BONUS_POOL_KEY, JSON.stringify(pool)); }
+  try{ LS.setItem(BONUS_POOL_KEY, JSON.stringify(pool)); }
   catch(e){ console.warn("saveBonusPool error:",e); }
 }
 
@@ -12434,7 +12644,7 @@ function _prApplyCloudNow(fbData, key){
   submitted=false; published=false; keteranganTH={}; ambilLiburUsed={}; kuotaManual={};
   tanggalMerah={}; tanggalCuti={};
   _applyPresensiData(fbData);
-  try{ localStorage.setItem(key, JSON.stringify(fbData)); }catch(e){}
+  try{ LS.setItem(key, JSON.stringify(fbData)); }catch(e){}
   _prBaseSavedAt = fbData.savedAt||"";
   _prLastApplied = fbData.savedAt||"";
   try{
@@ -12482,12 +12692,12 @@ function _prSafeCloudWrite(fbDoc, data, key, allowShrink){
       if(prevForBackup){
         const today=new Date().toISOString().slice(0,10);
         const mk='presensi_bak_'+key;
-        if(localStorage.getItem(mk)!==today){
+        if(LS.getItem(mk)!==today){
           const slot=new Date().getDay();
           const docId=key.replace('presensi_db_v2_','');
           window._fbDb.collection('presensi-baniona-backup').doc(docId+'_hari'+slot)
             .set({data:prevForBackup, backupAt:new Date().toISOString()})
-            .then(function(){ localStorage.setItem(mk,today); })
+            .then(function(){ LS.setItem(mk,today); })
             .catch(function(){});
         }
       }
@@ -12561,8 +12771,8 @@ function savePresensiDB(noCommit){
       savedAt: new Date().toISOString()
     };
     const key=getDbKey();
-    localStorage.setItem(key, JSON.stringify(data));
-    localStorage.setItem("presensi_last_key", key);
+    LS.setItem(key, JSON.stringify(data));
+    LS.setItem("presensi_last_key", key);
     _showSaveIndicator();
     // Sync ke Firestore
     const fbDoc=_getPresensiFirestoreDoc();
@@ -12595,7 +12805,7 @@ function loadPresensiDB(bulan, tahun){
     setTimeout(function(){ _prMuatSaldoAwal(+_bb,+_tt); },0); }
   // 1. Load localStorage dulu (cepat, tampil langsung)
   try{
-    const raw=localStorage.getItem(key);
+    const raw=LS.getItem(key);
     if(raw){
       const data=JSON.parse(raw);
       _applyPresensiData(data);
@@ -12629,7 +12839,7 @@ function loadPresensiDB(bulan, tahun){
         const fbData=JSON.parse(snap.data().data);
         // Penanda hapus → pastikan localStorage lokal juga bersih
         if(fbData.deleted){
-          localStorage.removeItem(key);
+          LS.removeItem(key);
           _prBaseSavedAt = fbData.savedAt||"";
           _prCloudReadyKey = key;
           return;
@@ -12642,7 +12852,7 @@ function loadPresensiDB(bulan, tahun){
           submitted=false; published=false; keteranganTH={}; ambilLiburUsed={}; kuotaManual={};
           tanggalMerah={}; tanggalCuti={};
           _applyPresensiData(fbData);
-          localStorage.setItem(key, JSON.stringify(fbData));
+          LS.setItem(key, JSON.stringify(fbData));
           // Re-render UI — TANPA autoSave agar tidak loop
           invalidateRowCache();
           const _p2=getPeriodeStr();
@@ -12678,7 +12888,7 @@ function loadPresensiDB(bulan, tahun){
 
   // Return berdasarkan localStorage (sync)
   try{
-    const raw=localStorage.getItem(key);
+    const raw=LS.getItem(key);
     if(!raw){ return false; }
     const data=JSON.parse(raw);
     return data.savedAt||true;
@@ -12709,7 +12919,7 @@ function _startPresensiRealtimeSync(bulan, tahun){
         if(_delSaved && _delSaved!==_prOwnSave){
           _prBaseSavedAt=_delSaved;
           const _delKey=getDbKey(bulan,tahun);
-          localStorage.removeItem(_delKey);
+          LS.removeItem(_delKey);
           rows=[{nama:"",tanggal:"",jamMasuk:"",jamPulang:""}];
           submitted=false;published=false;keteranganTH={};ambilLiburUsed={};kuotaManual={};
           tanggalMerah={};tanggalCuti={};_summaryMap={};
@@ -12737,7 +12947,7 @@ function _startPresensiRealtimeSync(bulan, tahun){
       _applyPresensiData(fbData);
       if(_drafts.length) rows=rows.concat(_drafts); // pertahankan input yang belum disimpan
       // Simpan ke localStorage agar freshLocalSaved akurat
-      localStorage.setItem(key, JSON.stringify(fbData));
+      LS.setItem(key, JSON.stringify(fbData));
       // Re-render UI — TANPA autoSave agar tidak loop
       try{
         invalidateRowCache();
@@ -12799,7 +13009,7 @@ function clearDB(){
   if(!confirm("Hapus semua data tersimpan bulan ini? Tindakan ini tidak bisa dibatalkan.")) return;
   const key=getDbKey();
   _prCloudReadyKey=key;
-  localStorage.removeItem(key);
+  LS.removeItem(key);
   // Tulis penanda hapus ke Firestore agar perangkat lain ikut reset
   const fbDoc=_getPresensiFirestoreDoc();
   if(fbDoc){
@@ -12847,7 +13057,7 @@ function onBulanChange(){
           },
           savedAt: new Date().toISOString()
         };
-        localStorage.setItem(oldKey, JSON.stringify(oldData));
+        LS.setItem(oldKey, JSON.stringify(oldData));
         // Sync bulan lama ke Firestore (hanya jika cloud bulan itu sudah terbaca — anti-timpa)
         const fbDocOld=_prCloudReady(oldKey)?_getPresensiFirestoreDoc(_activeBulan, _activeTahun):null;
         if(fbDocOld) fbDocOld.set({ data: JSON.stringify(oldData), updatedAt: oldData.savedAt })
@@ -13651,7 +13861,7 @@ function _prNamaPegList(){
     return window.db.pegawai;
   // Fallback: baca langsung dari localStorage jika db belum siap
   try{
-    const raw = localStorage.getItem('st_app_db_v2');
+    const raw = LS.getItem('st_app_db_v2');
     if(raw){ const p=JSON.parse(raw); if(p && Array.isArray(p.pegawai) && p.pegawai.length) return p.pegawai; }
   }catch(e){}
   return [];
@@ -15807,24 +16017,24 @@ function renderPresensiPegawaiKalender(){
       if(snap.exists){
         try{
           const fbData=JSON.parse(snap.data().data);
-          try{ localStorage.setItem(key,JSON.stringify(fbData)); }catch(e){}
+          try{ LS.setItem(key,JSON.stringify(fbData)); }catch(e){}
           _doRender(fbData);
         }catch(e){ _doRender(null); }
       } else {
         let prData=null;
-        try{ prData=JSON.parse(localStorage.getItem(key)); }catch(e){}
+        try{ prData=JSON.parse(LS.getItem(key)); }catch(e){}
         _doRender(prData);
       }
     }).catch(function(){
       let prData=null;
-      try{ prData=JSON.parse(localStorage.getItem(key)); }catch(e){}
+      try{ prData=JSON.parse(LS.getItem(key)); }catch(e){}
       _doRender(prData);
     });
     return;
   }
   // Fallback: tidak ada Firebase
   let prData=null;
-  try{ prData=JSON.parse(localStorage.getItem(key)); }catch(e){}
+  try{ prData=JSON.parse(LS.getItem(key)); }catch(e){}
   _doRender(prData);
   return; // seluruh sisa fungsi dipindahkan ke _renderPresensiPegawaiKalenderInner
 }
@@ -16132,7 +16342,7 @@ function cetakLaporanPresensiPegawai(){
 
   const key=`presensi_db_v2_${tahun}_${String(bulan).padStart(2,'0')}`;
   let prData=null;
-  try{ prData=JSON.parse(localStorage.getItem(key)); }catch(e){}
+  try{ prData=JSON.parse(LS.getItem(key)); }catch(e){}
   if(!prData||!prData.rows||!prData.rows.length){showToast('Belum ada data presensi untuk dicetak.','error');return;}
   if(!prData.published){showToast('Data presensi belum dikirim oleh admin.','error');return;}
 
@@ -16589,13 +16799,13 @@ const NAMA_MAP_KEY = "presensi_nama_map_v1";
 let namaMap = {};
 
 function saveNamaMap(){
-  try{ localStorage.setItem(NAMA_MAP_KEY, JSON.stringify(namaMap)); }
+  try{ LS.setItem(NAMA_MAP_KEY, JSON.stringify(namaMap)); }
   catch(e){ console.warn("saveNamaMap error:", e); }
 }
 
 function loadNamaMap(){
   try{
-    const raw = localStorage.getItem(NAMA_MAP_KEY);
+    const raw = LS.getItem(NAMA_MAP_KEY);
     namaMap = raw ? JSON.parse(raw) : {};
   }catch(e){ console.warn("loadNamaMap error:", e); namaMap = {}; }
 }
@@ -16622,7 +16832,7 @@ function namaSimilarity(a, b){
 // Cari kandidat pegawai terbaik untuk nama tertentu
 function cariKandidatNama(namaPresensi){
   const stData = (() => {
-    try{ const r=localStorage.getItem('st_app_db_v2'); return r?JSON.parse(r):null; }catch(e){return null;}
+    try{ const r=LS.getItem('st_app_db_v2'); return r?JSON.parse(r):null; }catch(e){return null;}
   })();
   const daftarPeg = (stData && stData.pegawai && stData.pegawai.length)
     ? stData.pegawai
@@ -16661,7 +16871,7 @@ let _nmDaftarPeg = [];      // cache daftar pegawai saat modal terbuka
 
 function showNamaMapModal(namaAsingList){
   const stData = (() => {
-    try{ const r=localStorage.getItem('st_app_db_v2'); return r?JSON.parse(r):null; }catch(e){return null;}
+    try{ const r=LS.getItem('st_app_db_v2'); return r?JSON.parse(r):null; }catch(e){return null;}
   })();
   _nmDaftarPeg = (stData && stData.pegawai && stData.pegawai.length)
     ? stData.pegawai
@@ -16840,7 +17050,7 @@ function simpanNamaMap(){
 // ═══════════════════════════════════════════════════════
 function editNamaMap(){
   const stData = (() => {
-    try{ const r=localStorage.getItem('st_app_db_v2'); return r?JSON.parse(r):null; }catch(e){return null;}
+    try{ const r=LS.getItem('st_app_db_v2'); return r?JSON.parse(r):null; }catch(e){return null;}
   })();
   _nmDaftarPeg = (stData && stData.pegawai && stData.pegawai.length)
     ? stData.pegawai
@@ -16934,7 +17144,7 @@ function editNamaMap(){
 // Deteksi nama asing setelah impor dan tampilkan modal jika ada
 function deteksiNamaAsing(namaListOverride){
   const stData = (() => {
-    try{ const r=localStorage.getItem('st_app_db_v2'); return r?JSON.parse(r):null; }catch(e){return null;}
+    try{ const r=LS.getItem('st_app_db_v2'); return r?JSON.parse(r):null; }catch(e){return null;}
   })();
   const daftarPeg = (stData && stData.pegawai && stData.pegawai.length)
     ? stData.pegawai
@@ -17968,7 +18178,7 @@ function autoIsiDariST(bulan, tahun, silent){
   // PERBAIKAN: selalu ambil dari localStorage juga agar data ST terbaru selalu terbaca
   let stData = null;
   try {
-    const raw = localStorage.getItem('st_app_db_v2');
+    const raw = LS.getItem('st_app_db_v2');
     if(raw) stData = JSON.parse(raw);
   } catch(e) {}
   // Jika db di memori punya suratTugas lebih banyak, pakai itu (data lebih segar)
@@ -18091,7 +18301,7 @@ function _doSyncFromSTCore(){
   const tahun=parseInt(document.getElementById('sTahun')?.value)||new Date().getFullYear();
   const namaBulan=['','Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'][bulan]||bulan;
   if(!confirm(`Sinkronisasi Surat Tugas → Presensi\n\nTindakan ini akan menambahkan keterangan Dinas Luar dari Surat Tugas bulan ${namaBulan} ${tahun} ke data presensi.\n\nKeterangan yang sudah diisi manual tidak akan ditimpa.\n\nLanjutkan?`))return;
-  const raw=localStorage.getItem('st_app_db_v2');
+  const raw=LS.getItem('st_app_db_v2');
   if(!raw){showToast('Data Surat Tugas tidak ditemukan','error');return;}
   let stData;try{stData=JSON.parse(raw);}catch(e){showToast('Gagal membaca Surat Tugas','error');return;}
   const pegMap={};(stData.pegawai||[]).forEach(p=>{pegMap[p.id]=p;});
@@ -18110,10 +18320,10 @@ function _doSyncFromSTCore(){
   });
   // Simpan posisi SEBELUM sinkron (hanya sekali per bulan) agar "Batal Sinkron" bisa mengembalikan persis
   const _preKey='presensi_presync_'+getDbKey();
-  const _hadSnap=!!localStorage.getItem(_preKey);
+  const _hadSnap=!!LS.getItem(_preKey);
   if(!_hadSnap){
     try{
-      localStorage.setItem(_preKey, JSON.stringify({
+      LS.setItem(_preKey, JSON.stringify({
         rows: rows.map(r=>{const c=Object.assign({},r);delete c._dirty;delete c._snap;return c;}),
         keteranganTH: JSON.parse(JSON.stringify(keteranganTH||{})),
         submitted: !!submitted,
@@ -18153,7 +18363,7 @@ function _doSyncFromSTCore(){
     showToast('✅ '+msg,'success');
     if(el)el.textContent=msg+(skipped>0?', '+skipped+' dilewati':'');
   }else{
-    if(!_hadSnap) localStorage.removeItem(_preKey); // tidak ada perubahan → tidak perlu posisi awal
+    if(!_hadSnap) LS.removeItem(_preKey); // tidak ada perubahan → tidak perlu posisi awal
     showToast('Tidak ada perubahan ('+skipped+' sudah terisi)','success');
     if(el)el.textContent='Tidak ada perubahan';
   }
@@ -18170,13 +18380,13 @@ function _batalSinkronSTCore(){
   // Jika ada posisi sebelum sinkron → kembalikan persis seperti semula (tanpa tambah/kurang)
   const _preKey='presensi_presync_'+getDbKey();
   let _pre=null;
-  try{ _pre=JSON.parse(localStorage.getItem(_preKey)||'null'); }catch(e){ _pre=null; }
+  try{ _pre=JSON.parse(LS.getItem(_preKey)||'null'); }catch(e){ _pre=null; }
   if(_pre && Array.isArray(_pre.rows)){
     if(!confirm('Batal Sinkronisasi\n\nData presensi bulan ini akan dikembalikan persis seperti sebelum sinkronisasi (tanpa penambahan atau pengurangan).\n\nPerubahan yang Anda buat SETELAH sinkronisasi juga ikut dikembalikan.\n\nLanjutkan?')) return;
     rows=_pre.rows.length?_pre.rows:[{nama:'',tanggal:'',jamMasuk:'',jamPulang:''}];
     keteranganTH=_pre.keteranganTH||{};
     submitted=!!_pre.submitted;
-    localStorage.removeItem(_preKey);
+    LS.removeItem(_preKey);
     try{ invalidateRowCache(); renderRows(); }catch(e){}
     savePresensiDB(); _summaryMap=buildSummaryMap();
     try{ renderSummary(); }catch(e){}
@@ -18187,7 +18397,7 @@ function _batalSinkronSTCore(){
       if(fbDoc){
         const _fsSavedAt=new Date().toISOString();
         _prOwnSave=_fsSavedAt;
-        const _rawAfter=localStorage.getItem(getDbKey());
+        const _rawAfter=LS.getItem(getDbKey());
         fbDoc.set({data:_rawAfter||'{}', updatedAt:_fsSavedAt, forceSyncAt:_fsSavedAt});
       }
     }catch(e){console.warn('[batalSinkronST] forceSync gagal:',e);}
@@ -18199,7 +18409,7 @@ function _batalSinkronSTCore(){
   const tahun=parseInt(document.getElementById('sTahun')?.value)||new Date().getFullYear();
   const namaBulan=['','Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'][bulan]||bulan;
   if(!confirm(`Batal Sinkronisasi Surat Tugas\n\nTindakan ini akan menghapus keterangan Dinas Luar dan baris yang sebelumnya ditambahkan dari Surat Tugas bulan ${namaBulan} ${tahun}.\n\nBaris yang sudah ada jam masuk/pulang manual tidak akan dihapus.\n\nLanjutkan?`))return;
-  const raw=localStorage.getItem('st_app_db_v2');
+  const raw=LS.getItem('st_app_db_v2');
   if(!raw){showToast('Data Surat Tugas tidak ditemukan','error');return;}
   let stData;try{stData=JSON.parse(raw);}catch(e){showToast('Gagal membaca Surat Tugas','error');return;}
 
@@ -18254,7 +18464,7 @@ function _batalSinkronSTCore(){
       if(fbDoc){
         const _fsSavedAt=new Date().toISOString();
         _prOwnSave=_fsSavedAt;
-        const _rawAfter=localStorage.getItem(getDbKey());
+        const _rawAfter=LS.getItem(getDbKey());
         fbDoc.set({data:_rawAfter||'{}', updatedAt:_fsSavedAt, forceSyncAt:_fsSavedAt});
       }
     }catch(e){console.warn('[batalSinkronST] forceSync gagal:',e);}
