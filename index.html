@@ -2299,10 +2299,10 @@ function buildSidebar(){
     h+=ni('jenis-kegiatan','🗂️','Jenis Kegiatan');
     h+=ni('rpk','📋','Rencana Pelaksanaan Kegiatan');
     h+=ni('biaya-dinas','💵','Biaya Perjalanan Dinas');
-    h+=ni('rekap-perjadin','📑','Rekap Perjadin BOK');
     h+=ni('matrix','📐','Matrix Kegiatan');
     h+=ni('pengelola-program','🧑‍💼','Pengelola Program');
     h+=ni('daftar-bayar-keg','💰','Daftar Bayar Kegiatan');
+    h+=ni('rekap-perjadin','📑','Rekap Perjadin BOK');
     h+=ni('surat-pemberitahuan','📨','Surat Pemberitahuan');
   } else if(currentUser.role==='kepegawaian'){
     h+=`<div class="nav-section">Menu</div>`;
@@ -17235,8 +17235,8 @@ const RPJ_BULAN=['JANUARI','FEBRUARI','MARET','APRIL','MEI','JUNI','JULI','AGUST
 const RPJ_ROMAWI=['I','II','III','IV','V','VI','VII','VIII','IX','X','XI','XII'];
 
 function rpjFmtNIP(nip){
-  const n=String(nip||'').replace(/\s+/g,'');
-  if(!n||n==='-') return '-';
+  const n=String(nip||'').replace(/[^0-9]/g,'');
+  if(!n) return String(nip||'').trim()||'-';
   if(/^\d{18}$/.test(n)) return n.slice(0,8)+' '+n.slice(8,14)+' '+n.slice(14,15)+' '+n.slice(15);
   return String(nip);
 }
@@ -17281,7 +17281,7 @@ function rpjKumpulkan(bulan,tahun){
         nomor:nomor, hari:hari, tanggal:j.tanggal,
         y:y, m:m, d:d,
         ey:tglSelesai.getUTCFullYear(), em:tglSelesai.getUTCMonth()+1, ed:tglSelesai.getUTCDate(),
-        tujuan:String((lok&&(lok.desa||lok.nama))||'-').toUpperCase(),
+        tujuan:String((lok&&(lok.desa||lok.nama))||'-').toLowerCase().replace(/(^|[\s(\/-])([a-z])/g,function(_,a,b){return a+b.toUpperCase();}),
         tarif:parseInt(biaya,10)||0,
         _urut:parseInt(String(nomor).match(/^\d+/)||[0],10)||0
       });
@@ -17362,7 +17362,7 @@ function rpjTulisSheet(wb,bulan,tahun,rows){
   const ws=wb.addWorksheet(RPJ_BULAN[bulan-1]+' '+tahun,{
     views:[{state:'pageBreakPreview',zoomScaleNormal:100}]
   });
-  const BIRU='FF9DC3E6', KUNING='FFFFC000', PUTIH='FFFFFFFF';
+  const BIRU='FF155A2A', KUNING='FF155A2A', PUTIH='FFFFFFFF', TEAL_TUA='FF155A2A', TEAL_MUDA='FFC6E7D0';
   const thin={style:'thin'}, B4={left:thin,right:thin,top:thin,bottom:thin};
   const F=function(bold){return {name:'Arial',size:9,bold:!!bold};};
   const fill=function(c){return {type:'pattern',pattern:'solid',fgColor:{argb:c}};};
@@ -17387,8 +17387,9 @@ function rpjTulisSheet(wb,bulan,tahun,rows){
   for(let r=7;r<=10;r++){
     semuaKol.forEach(function(k){
       const c=ws.getCell(k+r);
-      c.font=F(true); c.border=B4;
-      c.fill=fill(kolomBiru.indexOf(k)>=0?BIRU:KUNING);
+      const tua=kolomBiru.indexOf(k)>=0;
+      c.font={name:'Arial',size:9,bold:true,color:{argb:'FFFFFFFF'}}; c.border=B4;
+      c.fill=fill(tua?BIRU:KUNING);
       c.alignment={horizontal:'center',vertical:'middle',wrapText:(r>=8)||undefined};
     });
   }
@@ -17401,12 +17402,12 @@ function rpjTulisSheet(wb,bulan,tahun,rows){
   Object.keys(T).forEach(function(k){ws.getCell(k).value=T[k];});
   ['I','J','K','L','M','N'].forEach(function(k,i){
     const c=ws.getCell(k+'10'); c.value=['tgl','bln','thn'][i%3];
-    c.font=F(true); c.fill=fill(KUNING); c.border={left:thin,right:thin,bottom:thin};
+    c.font={name:'Arial',size:9,bold:true,color:{argb:'FFFFFFFF'}}; c.fill=fill(KUNING); c.border={left:thin,right:thin,bottom:thin};
     c.alignment={horizontal:'center',vertical:'middle',wrapText:true};
   });
   semuaKol.forEach(function(k,i){
     const c=ws.getCell(k+'11'); c.value=i+1;
-    c.font=F(true); c.fill=fill(PUTIH); c.border=B4; c.alignment={horizontal:'center',vertical:'middle'};
+    c.font={name:'Arial',size:9,bold:true,color:{argb:TEAL_TUA}}; c.fill=fill(TEAL_MUDA); c.border=B4; c.alignment={horizontal:'center',vertical:'middle'};
   });
 
   // Data
