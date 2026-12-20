@@ -8155,6 +8155,122 @@ function rpkSisipKegiatan(maksudEnc, lokasiId, transportEnc, lamaEnc){
   renderTambahJadwal(null);
 }
 
+// ── Ubah Jenis Kegiatan satu kelompok sekaligus dari tabel RPK ───────
+function rpkUbahKelompokKegiatan(namaEnc){
+  const nama=decodeURIComponent(namaEnc);
+  const d=rpkGetData();
+  const items=(d.kelompok[nama]||[]);
+  if(!items.length){ showToast('Kelompok kegiatan tidak ditemukan','error'); return; }
+  const opsi=(db.jenisKegiatan||[]).map(k=>(k.nama||'').trim())
+    .filter((n,i,arr)=>n&&n!==nama.trim()&&arr.indexOf(n)===i)
+    .sort((x,y)=>x.localeCompare(y,'id'));
+  window._rpkUbahKel={nama:nama,ids:items.map(j=>j.id),opsi:opsi,pilih:'',tampil:[]};
+  const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  const body=`
+    <style>
+      .rk-opt{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid #eef2f0;cursor:pointer;font-size:12.5px;color:#1c2127;background:#fff;transition:background .12s}
+      .rk-opt:last-child{border-bottom:none}
+      .rk-opt:hover{background:#eef7f3}
+      .rk-opt.rk-sel{background:#dff1e8;color:#155A2A;font-weight:700;box-shadow:inset 3px 0 0 #155A2A}
+      .rk-opt mark{background:#fde68a;color:inherit;border-radius:2px;padding:0 1px}
+      #rpk-ubah-kel-cari:focus{border-color:#155A2A;box-shadow:0 0 0 3px rgba(21,90,42,.15);outline:none}
+    </style>
+    <div style="background:#fff;color:#1c2127">
+      <div style="background:#f3f8f6;border:1px solid #cfe5dc;border-left:4px solid #155A2A;border-radius:8px;padding:11px 14px;margin-bottom:16px">
+        <div style="font-size:10px;font-weight:700;letter-spacing:.7px;text-transform:uppercase;color:#6b7280">Kelompok saat ini</div>
+        <div style="font-size:14px;font-weight:700;color:#155A2A;margin-top:3px;line-height:1.35">${esc(nama)}</div>
+        <div style="margin-top:8px"><span style="display:inline-block;background:#fffacd;border:1px solid #d4a500;color:#7a5a00;border-radius:20px;padding:2px 10px;font-size:11px;font-weight:700">${items.length} jadwal akan diubah</span></div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px">
+        <label for="rpk-ubah-kel-cari" style="font-size:12px;font-weight:700;color:#155A2A">Jenis kegiatan baru</label>
+        <span id="rpk-ubah-kel-jml" style="font-size:11px;color:#6b7280"></span>
+      </div>
+      <div style="position:relative;margin-bottom:8px">
+        <span style="position:absolute;left:11px;top:50%;transform:translateY(-50%);font-size:12px;pointer-events:none">🔍</span>
+        <input type="text" id="rpk-ubah-kel-cari" autocomplete="off" placeholder="Ketik untuk mencari jenis kegiatan…"
+          oninput="rpkUbahKelFilter(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();rpkUbahKelEnter();}"
+          style="width:100%;box-sizing:border-box;padding:10px 12px 10px 32px;border:1.5px solid #cbd5d1;border-radius:8px;font-size:13px;background:#fff;color:#1c2127"/>
+      </div>
+      <div id="rpk-ubah-kel-list" style="max-height:230px;overflow-y:auto;border:1.5px solid #dbe5e0;border-radius:8px;background:#fff"></div>
+      <div id="rpk-ubah-kel-pilih" style="min-height:22px;margin-top:10px;font-size:12px;color:#6b7280"></div>
+      <div style="font-size:11px;color:#6b7280;margin-top:4px;line-height:1.5">Hanya jadwal di kelompok ini (sesuai bulan dan filter yang tampil) yang berubah. Nomor ST, status terkirim, biaya, dan petugas tetap.</div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px;padding-top:14px;border-top:1px solid #eef2f0">
+        <button class="btn btn-outline btn-sm" onclick="closeModal()" style="padding:8px 18px">Batal</button>
+        <button id="rpk-ubah-kel-ok" class="btn btn-sm" disabled onclick="rpkTerapkanUbahKelompok()" style="background:#155A2A;color:#fff;padding:8px 20px;opacity:.45;cursor:not-allowed">Terapkan</button>
+      </div>
+    </div>`;
+  showModal('Ubah Jenis Kegiatan',body);
+  const mb=document.getElementById('modal-body'); if(mb){ mb.style.background='#fff'; mb.style.padding='20px 22px'; }
+  const bx=document.getElementById('modal-box'); if(bx) bx.style.maxWidth='520px';
+  rpkUbahKelFilter('');
+  setTimeout(()=>{ const e=document.getElementById('rpk-ubah-kel-cari'); if(e) e.focus(); },60);
+}
+
+function rpkUbahKelFilter(q){
+  const st=window._rpkUbahKel; if(!st) return;
+  const el=document.getElementById('rpk-ubah-kel-list'); if(!el) return;
+  const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  const kata=(q||'').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const hasil=[];
+  st.opsi.forEach((n,i)=>{ const low=n.toLowerCase(); if(kata.every(k=>low.includes(k))) hasil.push(i); });
+  st.tampil=hasil;
+  const re=kata.length?new RegExp('('+kata.map(k=>k.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|')+')','ig'):null;
+  const hl=n=>re?n.split(re).map((part,i)=>i%2?'<mark>'+esc(part)+'</mark>':esc(part)).join(''):esc(n);
+  if(!hasil.length){
+    el.innerHTML='<div style="padding:22px 12px;text-align:center;font-size:12px;color:#6b7280">'+(st.opsi.length?'Tidak ada jenis kegiatan yang cocok.':'Belum ada jenis kegiatan lain. Tambahkan dulu di menu Jenis Kegiatan.')+'</div>';
+  } else {
+    el.innerHTML=hasil.map(i=>{
+      const sel=st.opsi[i]===st.pilih;
+      return '<div class="rk-opt'+(sel?' rk-sel':'')+'" onclick="rpkUbahKelPilih('+i+')"><span style="flex:1;word-break:break-word">'+hl(st.opsi[i])+'</span>'+(sel?'<span style="flex-shrink:0">✓</span>':'')+'</div>';
+    }).join('');
+  }
+  const jml=document.getElementById('rpk-ubah-kel-jml');
+  if(jml) jml.textContent=hasil.length+' dari '+st.opsi.length+' jenis kegiatan';
+}
+
+function rpkUbahKelPilih(i){
+  const st=window._rpkUbahKel; if(!st||st.opsi[i]===undefined) return;
+  st.pilih=st.opsi[i];
+  const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  const cari=document.getElementById('rpk-ubah-kel-cari');
+  rpkUbahKelFilter(cari?cari.value:'');
+  const pl=document.getElementById('rpk-ubah-kel-pilih');
+  if(pl) pl.innerHTML='Dipilih: <strong style="color:#155A2A">'+esc(st.pilih)+'</strong>';
+  const ok=document.getElementById('rpk-ubah-kel-ok');
+  if(ok){ ok.disabled=false; ok.style.opacity='1'; ok.style.cursor='pointer'; }
+}
+
+function rpkUbahKelEnter(){
+  const st=window._rpkUbahKel; if(!st) return;
+  if(st.tampil.length) rpkUbahKelPilih(st.tampil[0]);
+}
+
+function rpkTerapkanUbahKelompok(){
+  const st=window._rpkUbahKel;
+  const baru=((st&&st.pilih)||'').trim();
+  if(!st||!st.ids||!st.ids.length){ closeModal(); return; }
+  if(!baru){ showToast('Pilih jenis kegiatan baru dulu','error'); return; }
+  const idSet=new Set(st.ids);
+  let ubah=0, lewati=0;
+  st.ids.forEach(id=>{
+    const j=(db.jadwal||[]).find(x=>x.id===id);
+    if(!j) return;
+    // Lewati kalau hasilnya jadi duplikat (tanggal + maksud + lokasi sama dengan jadwal lain)
+    const dup=(db.jadwal||[]).some(x=>!idSet.has(x.id)&&x.tanggal===j.tanggal&&x.lokasiId===j.lokasiId&&(x.maksud||'')===baru);
+    if(dup){ lewati++; return; }
+    // Ambil ST terkait SEBELUM maksud jadwal diganti (pencocokan cadangan memakai maksud lama)
+    const stTerkait=(db.suratTugas||[]).filter(s=>cocokSTdenganJadwal(s,j.id,j));
+    j.maksud=baru;
+    stTerkait.forEach(s=>{ s.maksud=baru; });
+    ubah++;
+  });
+  window._rpkUbahKel=null;
+  if(ubah) saveDB();
+  closeModal();
+  showToast(lewati?`${ubah} jadwal diubah, ${lewati} dilewati karena akan duplikat`:`${ubah} jadwal diubah ke "${baru}" ✓`, ubah?'success':'error');
+  rpkRefresh();
+}
+
 // ── Update Biaya Jadwal dari tabel RPK ───────────────────────────────
 function rpkUpdateBiaya(jadwalId, grupIds, nilai){
   const biaya=parseInt(nilai)||0;
@@ -9349,7 +9465,7 @@ function rpkRefresh(){
     // Baris judul kegiatan (kuning)
     tableHTML+=`<tr style="background:#fffacd;border-top:2px solid #d4a500;border-bottom:2px solid #d4a500">
       <td style="padding:8px 6px;text-align:center;font-weight:bold;color:#332200;font-size:12px;border-right:1px solid #d4a500">${no}</td>
-      <td colspan="6" style="padding:8px;font-weight:bold;color:#332200;font-size:12px;letter-spacing:0.5px;text-align:left;word-break:break-word;overflow-wrap:break-word">${kegiatan}</td>
+      <td colspan="6" style="padding:8px;font-weight:bold;color:#332200;font-size:12px;letter-spacing:0.5px;text-align:left;word-break:break-word;overflow-wrap:break-word"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><span>${kegiatan}</span><button class="no-print" onclick="rpkUbahKelompokKegiatan('${encodeURIComponent(kegiatan).replace(/'/g,'%27')}')" title="Ganti jenis kegiatan untuk semua jadwal di kelompok ini" style="flex-shrink:0;background:#fff;color:#1a6b6b;border:1.3px solid #1a6b6b;border-radius:5px;padding:3px 9px;font-size:10px;font-weight:600;cursor:pointer;white-space:nowrap;letter-spacing:0">🔁 Ubah Jenis Kegiatan</button></div></td>
     </tr>`;
 
     // Gabungkan jadwal tanggal+lokasi sama (pecahan tempat berangkat berbeda) jadi satu baris
